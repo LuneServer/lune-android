@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <!-- Obsidian background -->
+    <path
+        android:fillColor="#09090B"
+        android:pathData="M0,0h320v180h-320z" />
+    <!-- Subtle Horizon mark centered -->
+    <path
+        android:fillColor="#F5F5F7"
+        android:pathData="M131.67,89.25 A28.5,28.5 0 1,1 188.33,89.25 Z" />
+    <path
+        android:fillColor="#E6F5F5F7"
+        android:pathData="M127,95.25h66a2.4,2.4 0 0,1 0,4.8h-66a2.4,2.4 0 0,1 0,-4.8z" />
+    <path
+        android:fillColor="#8CF5F5F7"
+        android:pathData="M137.5,104.55h45a2.1,2.1 0 0,1 0,4.2h-45a2.1,2.1 0 0,1 0,-4.2z" />
+    <path
+        android:fillColor="#47F5F5F7"
+        android:pathData="M148,113.25h24a1.8,1.8 0 0,1 0,3.6h-24a1.8,1.8 0 0,1 0,-3.6z" />
+</vector>
