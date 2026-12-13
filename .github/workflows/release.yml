@@ -1,0 +1,98 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "SemVer tag (e.g. v0.1.0 or v1.0.0-beta.1)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark GitHub Release as prerelease"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Android TV Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate version
+        id: ver
+        env:
+          TAG: ${{ inputs.version }}
+        run: |
+          if [[ ! "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid SemVer tag '$TAG' (expected vX.Y.Z or vX.Y.Z-pre)"
+            exit 1
+          fi
+          major="${BASH_REMATCH[1]}"
+          minor="${BASH_REMATCH[2]}"
+          patch="${BASH_REMATCH[3]}"
+          version_name="${TAG#v}"
+          version_code=$(( major * 10000 + minor * 100 + patch ))
+          if [ "$version_code" -lt 1 ]; then
+            version_code=1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "name=$version_name" >> "$GITHUB_OUTPUT"
+          echo "code=$version_code" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode release keystore (if configured)
+        id: sign
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+            echo "LUNE_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test, Lint & Build Release APK
+        env:
+          LUNE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          LUNE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          LUNE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew \
+            -PluneVersionName="${{ steps.ver.outputs.name }}" \
+            -PluneVersionCode="${{ steps.ver.outputs.code }}" \
+            :core:network:testDebugUnitTest \
+            :app:tv:testDebugUnitTest \
+            :app:tv:lintDebug \
+            :app:tv:assembleRelease
+
+      - name: Package release assets
+        run: |
+          mkdir -p dist
+          apk_name="lune-android-tv-${{ steps.ver.outputs.tag }}.apk"
+          cp app/tv/build/outputs/apk/release/tv-release.apk "dist/$apk_name"
+          (cd dist && sha256sum "$apk_name" > SHA256SUMS.txt)
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          flags=(--generate-notes --title "${{ steps.ver.outputs.tag }}")
+          if [ "${{ inputs.prerelease }}" = "true" ] || [[ "${{ steps.ver.outputs.tag }}" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "${{ steps.ver.outputs.tag }}" dist/* "${flags[@]}"

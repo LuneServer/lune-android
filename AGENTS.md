@@ -40,6 +40,7 @@ lune-android/
 ├── LICENSE                             # AGPL-3.0 (same as lune, lune-web, lune-apple)
 ├── settings.gradle.kts                 # Multi-module project (:core:network, :core:ui, :app:tv)
 ├── gradle/libs.versions.toml           # Centralized dependency versions
+├── .github/workflows/                  # ci.yml (unit tests, lint, debug APK), release.yml (manual SemVer APK release)
 ├── core/
 │   ├── network/                        # Shared Kotlin networking, OpenAPI DTOs, RFC 8628 + Bearer/Refresh auth, EncryptedTokenStore, SkipSegmentTracker, UpNextTiming
 │   └── ui/                             # Shared Compose design system, LuneTheme/LuneColors/LuneFont, LuneHorizonMark, LunePosterCard, LuneBackdropCard, LuneHeroScrim, LuneArtworkImage

@@ -13,13 +13,30 @@ android {
         applicationId = "dev.luneserver.lune.tv"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = providers.gradleProperty("luneVersionCode").orNull?.toIntOrNull() ?: 1
+        versionName = providers.gradleProperty("luneVersionName").orNull ?: "1.0.0"
+    }
+
+    val keystorePath = System.getenv("LUNE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("LUNE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("LUNE_KEY_ALIAS")
+                keyPassword = System.getenv("LUNE_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = if (keystorePath != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
