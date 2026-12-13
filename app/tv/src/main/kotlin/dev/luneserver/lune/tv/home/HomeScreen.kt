@@ -235,7 +235,7 @@ fun HomeScreen(
             .fillMaxSize()
             .background(colors.canvas),
         contentPadding = PaddingValues(bottom = 48.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // ── Hero Banner ──────────────────────────────────────────────────────
         item(key = "hero") {
@@ -540,7 +540,7 @@ private fun HomeHeroBanner(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 274.dp),
+            .heightIn(min = 296.dp),
     ) {
         Crossfade(
             targetState = backdropUrl,
@@ -563,8 +563,8 @@ private fun HomeHeroBanner(
                 .padding(
                     start = LuneSpacing.screenHorizontal,
                     end = LuneSpacing.screenHorizontal,
-                    top = 24.dp,
-                    bottom = 14.dp,
+                    top = 28.dp,
+                    bottom = 16.dp,
                 )
                 .widthIn(max = 540.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -691,34 +691,21 @@ private fun UpNextShelf(
     onShelfFocusChanged: (Boolean) -> Unit = {},
 ) {
     val colors = LuneThemeTokens.colors
-    var shelfFocused by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = LuneSpacing.screenHorizontal),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = title,
-                color = colors.ink,
-                style = LuneFont.sectionTitle,
-            )
-            if (shelfFocused) {
-                Text(
-                    text = "Hold Select to remove",
-                    color = colors.inkMuted,
-                    style = LuneFont.cardSubtitle,
-                )
-            }
-        }
+    Column(
+        modifier = Modifier.padding(bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = title,
+            color = colors.ink,
+            style = LuneFont.sectionTitle,
+            modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
+        )
         ProvideTvScrollPivot(parentFraction = 0.06f) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(LuneSpacing.cardSpacing),
                 modifier = Modifier.onFocusChanged { state ->
-                    shelfFocused = state.hasFocus
                     onShelfFocusChanged(state.hasFocus)
                 },
             ) {

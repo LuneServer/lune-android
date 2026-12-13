@@ -109,20 +109,7 @@ fun MyListScreen(
                 .padding(horizontal = LuneSpacing.screenHorizontal),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                Text("My List", color = colors.inkStrong, style = LuneFont.heroTitle)
-                if (items.isNotEmpty()) {
-                    Text(
-                        text = "Hold Select to remove",
-                        color = colors.inkMuted,
-                        style = LuneFont.cardSubtitle,
-                    )
-                }
-            }
+            Text("My List", color = colors.inkStrong, style = LuneFont.heroTitle)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
