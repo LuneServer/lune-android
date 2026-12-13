@@ -1,5 +1,7 @@
 package dev.luneserver.lune.core.ui.components
 
+import androidx.compose.material.icons.filled.Check
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -36,7 +38,10 @@ import androidx.tv.material3.Border
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import dev.luneserver.lune.core.network.models.ExternalRatingsDTO
+import dev.luneserver.lune.core.network.models.MediaItemSummaryDTO
 import dev.luneserver.lune.core.network.models.PosterBadge
+import dev.luneserver.lune.core.network.models.SeriesSummaryDTO
 import dev.luneserver.lune.core.ui.format.LuneFormat
 import dev.luneserver.lune.core.ui.tokens.LuneFont
 import dev.luneserver.lune.core.ui.tokens.LuneRadius
@@ -50,7 +55,37 @@ data class PosterBadgeData(
     val dualAudio: Boolean? = null,
     val seasonCount: Int? = null,
     val rating: Double? = null,
-)
+    val ratingVotes: Int? = null,
+    val externalRatings: ExternalRatingsDTO? = null,
+    val isEpisode: Boolean = false,
+) {
+    companion object {
+        fun of(item: MediaItemSummaryDTO) = PosterBadgeData(
+            videoWidth = item.videoWidth,
+            videoHeight = item.videoHeight,
+            videoHdr = item.videoHdr,
+            dualAudio = item.dualAudio,
+            rating = item.rating,
+            ratingVotes = item.ratingVotes,
+            externalRatings = item.externalRatings,
+            isEpisode = item.kind == "episode",
+        )
+
+        fun of(series: SeriesSummaryDTO) = PosterBadgeData(
+            videoWidth = series.videoWidth,
+            videoHeight = series.videoHeight,
+            videoHdr = series.videoHdr,
+            dualAudio = series.dualAudio,
+            seasonCount = series.seasonCount,
+            rating = series.rating,
+            ratingVotes = series.ratingVotes,
+            externalRatings = series.externalRatings,
+        )
+    }
+}
+
+/** An always-on text badge (e.g. a request's type or status), independent of badge preferences. */
+data class PosterLabelBadge(val text: String, val telemetry: Boolean = false)
 
 /**
  * 2:3 Poster Card with opt-in poster badges (default none, honoring `UserPreferences.poster_badges`),
@@ -68,7 +103,12 @@ fun LunePosterCard(
     progressFraction: Float? = null,
     enabledBadges: Set<PosterBadge> = emptySet(),
     badgeData: PosterBadgeData? = null,
+    watched: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
     onFocusChange: ((Boolean) -> Unit)? = null,
+    labelBadges: List<PosterLabelBadge> = emptyList(),
+    /** Always shows the effective rating chip top-right (Requests cards), whatever the badge prefs. */
+    trailingRating: PosterBadgeData? = null,
 ) {
     val colors = LuneThemeTokens.colors
     var isFocused by remember { mutableStateOf(false) }
@@ -79,6 +119,7 @@ fun LunePosterCard(
     ) {
         Card(
             onClick = onClick,
+            onLongClick = onLongClick,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
@@ -104,9 +145,31 @@ fun LunePosterCard(
                         enabledBadges = enabledBadges,
                         data = badgeData,
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
+                            .align(if (watched) Alignment.TopStart else Alignment.TopEnd)
                             .padding(6.dp),
                     )
+                }
+                if (labelBadges.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        labelBadges.forEach { LunePillBadge(text = it.text, telemetry = it.telemetry, onArtwork = !it.telemetry) }
+                    }
+                }
+                if (watched || trailingRating != null) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        trailingRating?.let { PosterRatingChip(it) }
+                        if (watched) LunePosterWatchedBadge()
+                    }
                 }
                 if (progressFraction != null && progressFraction > 0f) {
                     ProgressBarOverlay(
@@ -326,8 +389,21 @@ private fun PosterBadgeOverlay(
         if (PosterBadge.SEASONS in enabledBadges && (data.seasonCount ?: 0) > 0) {
             LunePillBadge(text = "${data.seasonCount}S", onArtwork = true)
         }
-        if (PosterBadge.RATING in enabledBadges && (data.rating ?: 0.0) > 0.0) {
-            LunePillBadge(text = String.format(Locale.US, "★ %.1f", data.rating), onArtwork = true)
+        if (PosterBadge.RATING in enabledBadges) PosterRatingChip(data)
+    }
+}
+
+/** The first badge of the effective rating rule, drawn as the source's logo chip + score. */
+@Composable
+fun PosterRatingChip(data: PosterBadgeData, modifier: Modifier = Modifier) {
+    ratingBadges(data.rating, data.ratingVotes, data.externalRatings, data.isEpisode).firstOrNull()?.let {
+        Box(
+            modifier = modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF09090B).copy(alpha = 0.78f))
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+        ) {
+            LuneRatingBadge(it, compact = true, scoreColor = Color.White, labelColor = Color.White.copy(alpha = 0.75f))
         }
     }
 }
@@ -351,6 +427,25 @@ private fun ProgressBarOverlay(
                 .height(3.5.dp)
                 .clip(RoundedCornerShape(999.dp))
                 .background(Color.White),
+        )
+    }
+}
+
+/** Top-right watched checkmark on a poster (Recently Added, collections). */
+@Composable
+fun LunePosterWatchedBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(16.dp)
+            .clip(CircleShape)
+            .background(Color(0xFF09090B).copy(alpha = 0.78f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.tv.material3.Icon(
+            imageVector = androidx.compose.material.icons.Icons.Filled.Check,
+            contentDescription = "Watched",
+            tint = Color.White,
+            modifier = Modifier.size(11.dp),
         )
     }
 }

@@ -41,6 +41,9 @@ import dev.luneserver.lune.core.network.client.LuneClient
 import dev.luneserver.lune.core.network.models.LibraryDTO
 import dev.luneserver.lune.core.network.models.MediaItemSummaryDTO
 import dev.luneserver.lune.core.network.models.SeriesSummaryDTO
+import dev.luneserver.lune.core.network.models.PosterBadge
+import dev.luneserver.lune.core.ui.components.PosterBadgeData
+import dev.luneserver.lune.core.ui.format.LuneFormat
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
 import dev.luneserver.lune.core.ui.components.LunePosterCard
 import dev.luneserver.lune.core.ui.tokens.LuneFont
@@ -58,6 +61,9 @@ fun SearchScreen(
     libraries: List<LibraryDTO>,
 ) {
     val colors = LuneThemeTokens.colors
+    val enabledBadges: Set<PosterBadge> = remember(authSession.currentUser?.preferences?.posterBadges) {
+        authSession.currentUser?.preferences?.posterBadges?.toSet() ?: emptySet()
+    }
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var seriesResults by remember { mutableStateOf<List<SeriesSummaryDTO>>(emptyList()) }
@@ -186,8 +192,10 @@ fun SearchScreen(
                                 items(seriesResults, key = { it.stableId }) { s ->
                                     LunePosterCard(
                                         title = s.title,
-                                        subtitle = s.year?.toString(),
+                                        subtitle = LuneFormat.cardSubtitle(s),
                                         posterUrl = s.posterUrl,
+                                        enabledBadges = enabledBadges,
+                                        badgeData = PosterBadgeData.of(s),
                                         onClick = { router.navigate(AppDestination.SeriesDetail(s.libraryId, s.title)) },
                                     )
                                 }
@@ -210,9 +218,11 @@ fun SearchScreen(
                             ) {
                                 items(itemResults, key = { it.id }) { item ->
                                     LunePosterCard(
-                                        title = item.title,
-                                        subtitle = item.seriesTitle ?: item.year?.toString(),
+                                        title = LuneFormat.cardTitle(item),
+                                        subtitle = LuneFormat.cardSubtitle(item),
                                         posterUrl = item.posterUrl,
+                                        enabledBadges = enabledBadges,
+                                        badgeData = PosterBadgeData.of(item),
                                         onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
                                     )
                                 }

@@ -3,6 +3,7 @@ package dev.luneserver.lune.core.ui.format
 import dev.luneserver.lune.core.network.models.AudioTrackDTO
 import dev.luneserver.lune.core.network.models.MediaItemSummaryDTO
 import dev.luneserver.lune.core.network.models.ProgressDTO
+import dev.luneserver.lune.core.network.models.SeriesSummaryDTO
 import dev.luneserver.lune.core.network.models.SubtitleStreamDTO
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -52,6 +53,47 @@ object LuneFormat {
             String.format(Locale.US, "E%02d", ep)
         }
     }
+
+    /** `S01E05`, `E05`, or `EP 05` (absolute numbering), matching lune-apple's `LuneShellFormat.episodeCode`. */
+    fun episodeCode(seasonNumber: Int?, episodeNumber: Int?, absolute: Int?): String? =
+        episodeCode(seasonNumber, episodeNumber) ?: absolute?.let { String.format(Locale.US, "EP %02d", it) }
+
+    /** Poster subtitle: episode code or year, then runtime (`2019 · 2h 4m`). */
+    fun cardSubtitle(item: MediaItemSummaryDTO): String? {
+        val parts = mutableListOf<String>()
+        val code = if (item.kind == "episode") episodeCode(item.seasonNumber, item.episodeNumber, item.absoluteEpisodeNumber) else null
+        when {
+            code != null -> parts += code
+            (item.year ?: 0) > 0 -> parts += item.year.toString()
+        }
+        formatDuration(item.durationMs).takeIf { it.isNotEmpty() }?.let { parts += it }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    }
+
+    /** Series poster subtitle: year, then season or episode count. */
+    fun cardSubtitle(series: SeriesSummaryDTO): String? {
+        val parts = mutableListOf<String>()
+        if ((series.year ?: 0) > 0) parts += series.year.toString()
+        when {
+            series.seasonCount > 1 -> parts += "${series.seasonCount} Seasons"
+            series.episodeCount > 0 -> parts += if (series.episodeCount == 1) "1 Episode" else "${series.episodeCount} Episodes"
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+    }
+
+    /** Poster title: the series name for episodes, else the item title. */
+    fun cardTitle(item: MediaItemSummaryDTO): String =
+        if (item.kind == "episode" && !item.seriesTitle.isNullOrEmpty()) item.seriesTitle!! else item.title
+
+    /** Recently Added episode subtitle: `S01E05 · Title` (or just the code). */
+    fun recentCardSubtitle(item: MediaItemSummaryDTO): String? {
+        if (item.kind != "episode") return cardSubtitle(item)
+        val code = episodeCode(item.seasonNumber, item.episodeNumber, item.absoluteEpisodeNumber) ?: return cardSubtitle(item)
+        val title = item.title.trim()
+        return if (title.isEmpty() || title.uppercase() == code) code else "$code · $title"
+    }
+
+    fun newEpisodesSubtitle(count: Int): String = if (count == 1) "1 New Episode" else "$count New Episodes"
 
     fun episodeSubtitle(item: MediaItemSummaryDTO): String {
         val code = episodeCode(item.seasonNumber, item.episodeNumber)

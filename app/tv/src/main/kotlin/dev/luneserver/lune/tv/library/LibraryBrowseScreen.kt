@@ -317,14 +317,7 @@ fun LibraryBrowseScreen(
                                 ).joinToString(" · "),
                                 posterUrl = s.posterUrl,
                                 enabledBadges = enabledBadges,
-                                badgeData = PosterBadgeData(
-                                    videoWidth = s.videoWidth,
-                                    videoHeight = s.videoHeight,
-                                    videoHdr = s.videoHdr,
-                                    dualAudio = s.dualAudio,
-                                    seasonCount = s.seasonCount,
-                                    rating = s.rating,
-                                ),
+                                badgeData = PosterBadgeData.of(s),
                                 onClick = { router.navigate(AppDestination.SeriesDetail(s.libraryId, s.title)) },
                             )
                         }
@@ -338,13 +331,7 @@ fun LibraryBrowseScreen(
                                 ).joinToString(" · "),
                                 posterUrl = item.posterUrl,
                                 enabledBadges = enabledBadges,
-                                badgeData = PosterBadgeData(
-                                    videoWidth = item.videoWidth,
-                                    videoHeight = item.videoHeight,
-                                    videoHdr = item.videoHdr,
-                                    dualAudio = item.dualAudio,
-                                    rating = item.rating,
-                                ),
+                                badgeData = PosterBadgeData.of(item),
                                 onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
                             )
                         }

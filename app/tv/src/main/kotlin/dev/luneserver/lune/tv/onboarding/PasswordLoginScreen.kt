@@ -9,7 +9,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.tv.material3.Icon
+import androidx.compose.ui.text.font.FontWeight
+import dev.luneserver.lune.tv.common.TvInputField
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -96,6 +102,17 @@ fun PasswordLoginScreen(
         ) {
             LuneLockup(markSize = 26.dp)
             Text(text = "Sign in to $serverUrl", color = colors.ink, style = LuneFont.sectionTitle)
+            if (authSession.client.isCleartextToPublicHost()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                    Icon(Icons.Filled.LockOpen, contentDescription = null, tint = colors.warning, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "This connection isn't encrypted. Your password can be read by anyone between you and the server. Use an https:// address if your server has one.",
+                        color = colors.warning,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
 
             TvInputField(
                 label = "Username",
@@ -136,39 +153,6 @@ fun PasswordLoginScreen(
                     onClick = onBackToPairing,
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun TvInputField(
-    label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    isPassword: Boolean = false,
-    keyboardType: KeyboardType = KeyboardType.Text,
-) {
-    val colors = LuneThemeTokens.colors
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(text = label, color = colors.inkSecondary, fontSize = 12.sp)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(LuneRadius.md))
-                .background(colors.elevated)
-                .border(1.dp, colors.hairline, RoundedCornerShape(LuneRadius.md))
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-        ) {
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                textStyle = TextStyle(color = colors.ink, fontSize = 14.sp),
-                cursorBrush = SolidColor(colors.accent),
-                visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }

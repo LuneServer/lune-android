@@ -24,7 +24,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.runtime.rememberCoroutineScope
 import dev.luneserver.lune.core.network.auth.AuthSession
+import dev.luneserver.lune.core.network.models.PosterBadge
+import dev.luneserver.lune.core.ui.components.PosterBadgeData
+import dev.luneserver.lune.core.ui.format.LuneFormat
+import dev.luneserver.lune.tv.common.AlertAction
+import dev.luneserver.lune.tv.common.LuneAlert
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import dev.luneserver.lune.core.network.models.MediaItemSummaryDTO
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
 import dev.luneserver.lune.core.ui.components.LunePosterCard
@@ -40,21 +52,46 @@ fun MyListScreen(
     router: AppRouter,
 ) {
     val colors = LuneThemeTokens.colors
+    val scope = rememberCoroutineScope()
     val epoch by router.libraryRefreshEpoch.collectAsState()
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Watchlist, 1 = Favorites
-    var items by remember { mutableStateOf<List<MediaItemSummaryDTO>>(emptyList()) }
+    var watchlistItems by remember { mutableStateOf<List<MediaItemSummaryDTO>>(emptyList()) }
+    var favoriteItems by remember { mutableStateOf<List<MediaItemSummaryDTO>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var pendingRemove by remember { mutableStateOf<MediaItemSummaryDTO?>(null) }
+    val enabledBadges: Set<PosterBadge> = remember(authSession.currentUser?.preferences?.posterBadges) {
+        authSession.currentUser?.preferences?.posterBadges?.toSet() ?: emptySet()
+    }
 
-    LaunchedEffect(selectedTab, epoch) {
-        loading = true
-        runCatching {
-            items = if (selectedTab == 0) {
-                authSession.client.watchlist(limit = 200).items
-            } else {
-                authSession.client.favorites(limit = 200).items
-            }
+    // Both lists load together so each tab can show its count (matching tvOS).
+    LaunchedEffect(epoch) {
+        if (watchlistItems.isEmpty() && favoriteItems.isEmpty()) loading = true
+        coroutineScope {
+            val wl = async { runCatching { authSession.client.watchlist(limit = 200).items }.getOrNull() }
+            val fav = async { runCatching { authSession.client.favorites(limit = 200).items }.getOrNull() }
+            wl.await()?.let { watchlistItems = it }
+            fav.await()?.let { favoriteItems = it }
         }
         loading = false
+    }
+
+    val items = if (selectedTab == 0) watchlistItems else favoriteItems
+
+    fun remove(item: MediaItemSummaryDTO) {
+        val fromWatchlist = selectedTab == 0
+        scope.launch {
+            runCatching {
+                if (fromWatchlist) {
+                    authSession.client.removeFromWatchlist(item.id)
+                    watchlistItems = watchlistItems.filterNot { it.id == item.id }
+                } else {
+                    authSession.client.removeFromFavorites(item.id)
+                    favoriteItems = favoriteItems.filterNot { it.id == item.id }
+                }
+                router.notifyLibraryMutation()
+            }
+            // Keep the UI stable on a transient failure.
+        }
     }
 
     Column(
@@ -71,12 +108,14 @@ fun MyListScreen(
         ) {
             Text("My List", color = colors.inkStrong, style = LuneFont.sectionTitle)
             LuneGlassButton(
-                text = "Watchlist",
+                text = "Watchlist (${watchlistItems.size})",
+                icon = Icons.Filled.Bookmark,
                 active = selectedTab == 0,
                 onClick = { selectedTab = 0 },
             )
             LuneGlassButton(
-                text = "Favorites",
+                text = "Favorites (${favoriteItems.size})",
+                icon = Icons.Filled.Favorite,
                 active = selectedTab == 1,
                 onClick = { selectedTab = 1 },
             )
@@ -108,13 +147,36 @@ fun MyListScreen(
             ) {
                 items(items, key = { it.id }) { item ->
                     LunePosterCard(
-                        title = item.seriesTitle ?: item.title,
-                        subtitle = item.year?.toString(),
+                        title = LuneFormat.cardTitle(item),
+                        subtitle = LuneFormat.cardSubtitle(item),
                         posterUrl = item.posterUrl,
+                        enabledBadges = enabledBadges,
+                        badgeData = PosterBadgeData.of(item),
                         onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
+                        onLongClick = { pendingRemove = item },
                     )
                 }
             }
         }
+    }
+
+    pendingRemove?.let { item ->
+        val watchlist = selectedTab == 0
+        LuneAlert(
+            title = LuneFormat.cardTitle(item),
+            message = null,
+            actions = listOf(
+                AlertAction(
+                    label = if (watchlist) "Remove from Watchlist" else "Remove from Favorites",
+                    destructive = true,
+                    onClick = {
+                        pendingRemove = null
+                        remove(item)
+                    },
+                ),
+                AlertAction(label = "Cancel", onClick = { pendingRemove = null }),
+            ),
+            onDismiss = { pendingRemove = null },
+        )
     }
 }

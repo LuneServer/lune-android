@@ -34,6 +34,42 @@ class AuthSession(val client: LuneClient) {
             else -> null
         }
 
+    val canAccessRequests: Boolean
+        get() {
+            val info = currentSystemInfo ?: return false
+            val user = currentUser ?: return false
+            if (!info.requestsEnabled) return false
+            if (user.isKids && !user.canRequest) return false
+            return user.isAdmin || user.canRequest
+        }
+
+    val collectionsEnabled: Boolean get() = currentSystemInfo?.collectionsEnabled ?: false
+
+    val watchTogetherEnabled: Boolean get() = currentSystemInfo?.watchTogetherEnabled ?: false
+
+    /** In-app notifications enabled in the current user's preferences (default true). */
+    val notificationsEnabled: Boolean get() = currentUser?.preferences?.isNotificationsEnabled ?: true
+
+    val availableRatingSources: List<RatingSource>
+        get() = currentSystemInfo?.availableRatingSources ?: RatingSource.DefaultAvailableSources
+
+    /** Ordered rating sources both offered by the server and enabled by the user. */
+    val activeRatingSources: List<RatingSource>
+        get() = RatingSource.active(
+            enabled = currentUser?.preferences?.effectiveRatingSources ?: RatingSource.DefaultSources,
+            available = availableRatingSources,
+        )
+
+    /** The only source the server's min-rating filter and rating sort use. */
+    val primaryRatingSource: RatingSource get() = activeRatingSources.firstOrNull() ?: RatingSource.TMDB
+
+    /**
+     * Runs before this session's server identity changes (sign-out, profile switch) so app-wide
+     * state such as Watch Together membership can leave cleanly first.
+     */
+    @Volatile
+    var willEndServerSession: (suspend () -> Unit)? = null
+
     val deviceClientName: String
         get() = "${Build.MANUFACTURER} ${Build.MODEL} (Android TV)".trim()
 
@@ -116,11 +152,39 @@ class AuthSession(val client: LuneClient) {
         return updatedUser
     }
 
+    suspend fun refreshSystemInfo() {
+        val info = runCatching { client.systemInfo() }.getOrNull() ?: return
+        val current = _state.value
+        if (current is AuthState.Authenticated) _state.value = current.copy(systemInfo = info)
+    }
+
+    /**
+     * Switches the active household profile and rotates the stored tokens. Throws
+     * [LuneApiError.ProfileAuth] when a PIN or the owner's approval is needed.
+     */
+    suspend fun switchProfile(profileId: String, pin: String? = null, password: String? = null): UserDTO {
+        val current = _state.value as? AuthState.Authenticated ?: throw LuneApiError.Unauthenticated()
+        willEndServerSession?.invoke()
+        val token = client.switchProfile(profileId, pin = pin, password = password, clientName = deviceClientName)
+        val me = runCatching { client.me() }.getOrNull()
+        val user = me?.user ?: token.user
+        _state.value = current.copy(user = user, session = me?.session)
+        return user
+    }
+
+    suspend fun updateAvatarIcon(icon: String): UserDTO? {
+        val current = _state.value as? AuthState.Authenticated ?: return null
+        val updated = client.updateMyAvatarIcon(icon).asUserDto()
+        _state.value = current.copy(user = updated)
+        return updated
+    }
+
     suspend fun saveSubtitleStyle(style: SubtitleStyle) {
         updatePreferences { it.copy(subtitleStyle = style) }
     }
 
     suspend fun signOut() {
+        runCatching { willEndServerSession?.invoke() }
         runCatching { client.logout() }
         client.setCredentials(null)
         val info = currentSystemInfo
@@ -133,5 +197,11 @@ class AuthSession(val client: LuneClient) {
 
     fun switchServer() {
         _state.value = AuthState.NeedsServer(client.baseUrl)
+    }
+
+    /** Signed in → server picker: leaves any room, revokes this session, then forgets the server. */
+    suspend fun signOutAndSwitchServer() {
+        signOut()
+        switchServer()
     }
 }
