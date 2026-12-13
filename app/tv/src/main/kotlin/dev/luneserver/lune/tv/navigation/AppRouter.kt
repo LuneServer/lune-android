@@ -8,11 +8,12 @@ import kotlinx.coroutines.flow.asStateFlow
 sealed interface AppDestination {
     data class ItemDetail(val itemId: String) : AppDestination
     data class SeriesDetail(val libraryId: String?, val title: String) : AppDestination
-    data class RecentLibrary(val libraryId: String, val libraryName: String) : AppDestination
+    data class RecentLibrary(val libraryId: String, val libraryName: String, val libraryKind: String? = null) : AppDestination
     data class Discover(
         val kind: LuneClient.LocalDiscoverKind,
         val value: String,
     ) : AppDestination
+    data class CollectionDetail(val collectionId: String) : AppDestination
 }
 
 data class PlaybackLaunchRequest(
@@ -31,8 +32,11 @@ sealed interface NavTab {
     data class Library(val libraryId: String, val name: String, val kind: String) : NavTab
     data object MyList : NavTab
     data object Search : NavTab
+    data object Collections : NavTab
     data object Requests : NavTab
+    data object Notifications : NavTab
     data object Settings : NavTab
+    data object Profiles : NavTab
 }
 
 class AppRouter {
@@ -71,6 +75,18 @@ class AppRouter {
         } else {
             current + destination
         }
+    }
+
+    /** Shows [destination] on top of Home (notification routes, deep links). */
+    fun openFromHome(destination: AppDestination) {
+        _selectedTab.value = NavTab.Home
+        _backStack.value = listOf(destination)
+    }
+
+    /** Back to a fresh Home (after a profile switch or accepting an invite). */
+    fun resetToHome() {
+        _selectedTab.value = NavTab.Home
+        _backStack.value = emptyList()
     }
 
     fun popBack(): Boolean {

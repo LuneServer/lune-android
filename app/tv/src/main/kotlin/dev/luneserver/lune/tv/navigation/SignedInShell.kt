@@ -1,5 +1,7 @@
 package dev.luneserver.lune.tv.navigation
 
+import dev.luneserver.lune.tv.DeepLink
+import dev.luneserver.lune.tv.watchnext.WatchNextSync
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -88,6 +90,35 @@ import dev.luneserver.lune.tv.player.LunePlayerScreen
 import dev.luneserver.lune.tv.requests.RequestsScreen
 import dev.luneserver.lune.tv.settings.SettingsScreen
 import kotlinx.coroutines.delay
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import dev.luneserver.lune.core.network.client.eventStream
+import dev.luneserver.lune.core.network.models.ServerEvent
+import dev.luneserver.lune.core.network.models.TogetherCode
+import dev.luneserver.lune.core.network.models.TogetherInvite
+import dev.luneserver.lune.core.network.models.TogetherPlaybackState
+import dev.luneserver.lune.core.network.models.TogetherRoomResponse
+import dev.luneserver.lune.core.ui.components.LocalActiveRatingSources
+import dev.luneserver.lune.tv.collections.CollectionDetailScreen
+import dev.luneserver.lune.tv.collections.CollectionsScreen
+import dev.luneserver.lune.tv.common.AlertAction
+import dev.luneserver.lune.tv.common.LuneAlert
+import dev.luneserver.lune.tv.notifications.NotificationRoute
+import dev.luneserver.lune.tv.notifications.NotificationsFormat
+import dev.luneserver.lune.tv.notifications.NotificationsScreen
+import dev.luneserver.lune.tv.profiles.ProfileAvatar
+import dev.luneserver.lune.tv.profiles.ProfilesScreen
+import dev.luneserver.lune.tv.together.WatchTogetherCoordinator
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -98,10 +129,24 @@ fun SignedInShell(
     router: AppRouter,
 ) {
     val colors = LuneThemeTokens.colors
+    val scope = rememberCoroutineScope()
     val selectedTab by router.selectedTab.collectAsState()
     val backStack by router.backStack.collectAsState()
     val activePlayback by router.activePlayback.collectAsState()
     val epoch by router.libraryRefreshEpoch.collectAsState()
+    val notificationsState by container.notifications.state.collectAsState()
+    val togetherInvites by container.together.invites.collectAsState()
+    val pendingRejoin by container.together.pendingRejoin.collectAsState()
+    val incomingInvite by container.together.incomingInvite.collectAsState()
+    val inviteItems by container.together.inviteItems.collectAsState()
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+
+    val user = authenticated.user
+    val collectionsEnabled = authSession.collectionsEnabled
+    val canAccessRequests = authSession.canAccessRequests
+    val notificationsEnabled = authSession.notificationsEnabled
+    val watchTogetherEnabled = authSession.watchTogetherEnabled
 
     var libraries by remember { mutableStateOf<List<LibraryDTO>>(emptyList()) }
     var sidebarOpen by remember { mutableStateOf(false) }
@@ -112,8 +157,82 @@ fun SignedInShell(
     fun requesterFor(tab: NavTab): FocusRequester = tabFocusRequesters.getOrPut(tab) { FocusRequester() }
     val contentFocusRequester = remember { FocusRequester() }
 
+    val inviteCount = if (watchTogetherEnabled) togetherInvites.size else 0
+    val totalNotificationsBadge = notificationsState.unreadCount + inviteCount
+    val showNotificationsEntry = notificationsEnabled &&
+        (notificationsState.isSupported || (watchTogetherEnabled && togetherInvites.isNotEmpty()))
+
     LaunchedEffect(epoch) {
         runCatching { libraries = authSession.client.libraries() }
+        authSession.refreshSystemInfo()
+        // Home keeps Watch Next fresh itself; elsewhere (e.g. after playback from a library tab)
+        // refresh it here, as tvOS does for the Top Shelf.
+        if (router.selectedTab.value != NavTab.Home) {
+            val cw = runCatching { authSession.client.continueWatching(WatchNextSync.MAX_ITEMS) }.getOrNull()
+            val nu = runCatching { authSession.client.nextUp(WatchNextSync.MAX_ITEMS) }.getOrNull()
+            if (cw != null && nu != null) {
+                container.watchNext.sync(cw, nu, authSession.currentUser?.preferences?.combineNextUp ?: true)
+            }
+        }
+    }
+
+    // Watch Next deep links: play resumes from saved progress; item opens the detail page.
+    val pendingDeepLink by container.pendingDeepLink.collectAsState()
+    LaunchedEffect(pendingDeepLink) {
+        when (val link = container.consumeDeepLink() ?: return@LaunchedEffect) {
+            is DeepLink.Play -> {
+                router.resetToHome()
+                router.startPlayback(PlaybackLaunchRequest(itemId = link.itemId))
+            }
+            is DeepLink.Item -> {
+                router.dismissPlayback()
+                router.openFromHome(AppDestination.ItemDetail(link.itemId))
+            }
+        }
+    }
+
+    // Leaving a tab whose feature was just turned off returns to Home (matching tvOS).
+    LaunchedEffect(collectionsEnabled, canAccessRequests, showNotificationsEntry) {
+        val tab = selectedTab
+        if ((tab == NavTab.Collections && !collectionsEnabled) ||
+            (tab == NavTab.Requests && !canAccessRequests) ||
+            (tab == NavTab.Notifications && !showNotificationsEntry)
+        ) {
+            router.selectTab(NavTab.Home)
+        }
+    }
+
+    // Watch Together: offer a room this session was still in, once per sign-in.
+    LaunchedEffect(user.id) {
+        container.together.checkForExistingRoom(enabled = watchTogetherEnabled)
+    }
+
+    // Notifications inbox: load on sign-in, profile switch, and when the toggle changes.
+    LaunchedEffect(user.id, notificationsEnabled) {
+        container.notifications.refresh(enabled = notificationsEnabled)
+    }
+
+    // Returning to the foreground refreshes invites and the inbox.
+    LaunchedEffect(isResumed) {
+        if (!isResumed) return@LaunchedEffect
+        container.together.refreshInvites(enabled = watchTogetherEnabled, notifyNew = false, isPlaying = router.activePlayback.value != null)
+        container.notifications.refresh(enabled = notificationsEnabled)
+    }
+
+    // Live catalog / user-state events over SSE while the app is in the foreground.
+    LaunchedEffect(user.id, isResumed) {
+        if (!isResumed) return@LaunchedEffect
+        authSession.client.eventStream().collect { event ->
+            when (event.type) {
+                ServerEvent.TOGETHER_INVITES -> container.together.refreshInvites(
+                    enabled = authSession.watchTogetherEnabled,
+                    notifyNew = true,
+                    isPlaying = router.activePlayback.value != null,
+                )
+                ServerEvent.USER_NOTIFICATIONS -> container.notifications.refresh(enabled = authSession.notificationsEnabled)
+                else -> if (router.activePlayback.value == null) router.refreshIfStale(LIVE_EVENT_REFRESH_INTERVAL_MS)
+            }
+        }
     }
 
     // Focus the currently active tab in the floating sidebar (matching Apple TV's .sidebarAdaptable)
@@ -139,8 +258,45 @@ fun SignedInShell(
         tabSelectionNonce++
     }
 
+    fun backToHome() {
+        router.resetToHome()
+        tabSelectionNonce++
+    }
+
+    fun handleNotificationRoute(route: NotificationRoute) {
+        when (route) {
+            NotificationRoute.Requests -> if (canAccessRequests) onPickTab(NavTab.Requests)
+            NotificationRoute.MyList -> onPickTab(NavTab.MyList)
+            NotificationRoute.Collections -> if (collectionsEnabled) onPickTab(NavTab.Collections)
+            is NotificationRoute.Library -> libraries.firstOrNull { it.id == route.id }?.let {
+                onPickTab(NavTab.Library(it.id, it.name, it.kind))
+            }
+            is NotificationRoute.Item -> router.openFromHome(AppDestination.ItemDetail(route.id))
+            is NotificationRoute.Series -> router.openFromHome(AppDestination.SeriesDetail(route.libraryId, route.title))
+            is NotificationRoute.Collection -> if (collectionsEnabled) router.openFromHome(AppDestination.CollectionDetail(route.id))
+        }
+    }
+
+    fun rejoinTogether(pending: TogetherRoomResponse) {
+        val membership = container.together.adopt(pending)
+        router.resetToHome()
+        router.startPlayback(PlaybackLaunchRequest(pending.room.itemId, membership.expectedPositionMs().toLong()))
+    }
+
+    suspend fun acceptTogetherInvite(invite: TogetherInvite) {
+        try {
+            val membership = container.together.acceptInvite(invite)
+            router.resetToHome()
+            router.startPlayback(PlaybackLaunchRequest(membership.room.value.itemId, membership.expectedPositionMs().toLong()))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            container.together.refreshInvites(enabled = watchTogetherEnabled, notifyNew = false)
+        }
+    }
+
     // Back closes the floating sidebar first; otherwise pops detail stack;
-    // on non-Home root tabs Back opens the sidebar (matching Apple TV Menu).
+    // on non-Home root tabs Back returns Home (matching tvOS onExitCommand).
     BackHandler(enabled = activePlayback == null && (sidebarOpen || backStack.isNotEmpty() || selectedTab != NavTab.Home)) {
         when {
             sidebarOpen -> {
@@ -152,6 +308,7 @@ fun SignedInShell(
         }
     }
 
+    CompositionLocalProvider(LocalActiveRatingSources provides authSession.activeRatingSources) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -196,18 +353,21 @@ fun SignedInShell(
                             authSession = authSession,
                             router = router,
                             itemId = destination.itemId,
+                            together = container.together,
                         )
                         is AppDestination.SeriesDetail -> SeriesDetailScreen(
                             authSession = authSession,
                             router = router,
                             libraryId = destination.libraryId,
                             title = destination.title,
+                            together = container.together,
                         )
                         is AppDestination.RecentLibrary -> RecentLibraryScreen(
                             authSession = authSession,
                             router = router,
                             libraryId = destination.libraryId,
                             libraryName = destination.libraryName,
+                            libraryKind = destination.libraryKind,
                         )
                         is AppDestination.Discover -> DiscoverScreen(
                             authSession = authSession,
@@ -215,10 +375,22 @@ fun SignedInShell(
                             kind = destination.kind,
                             value = destination.value,
                         )
+                        is AppDestination.CollectionDetail -> CollectionDetailScreen(
+                            authSession = authSession,
+                            router = router,
+                            collectionId = destination.collectionId,
+                        )
                     }
                 } else {
                     when (tab) {
-                        NavTab.Home -> HomeScreen(authSession, router, libraries)
+                        NavTab.Home -> HomeScreen(
+                            authSession = authSession,
+                            router = router,
+                            libraries = libraries,
+                            together = container.together,
+                            onAcceptInvite = { scope.launch { acceptTogetherInvite(it) } },
+                            watchNext = container.watchNext,
+                        )
                         is NavTab.Library -> LibraryBrowseScreen(
                             authSession = authSession,
                             router = router,
@@ -228,8 +400,36 @@ fun SignedInShell(
                         )
                         NavTab.MyList -> MyListScreen(authSession, router)
                         NavTab.Search -> SearchScreen(authSession, router, libraries)
+                        NavTab.Collections -> CollectionsScreen(authSession, router)
                         NavTab.Requests -> RequestsScreen(authSession, router)
-                        NavTab.Settings -> SettingsScreen(container, authSession, focusTrigger = tabSelectionNonce)
+                        NavTab.Notifications -> NotificationsScreen(
+                            authSession = authSession,
+                            store = container.notifications,
+                            together = container.together,
+                            libraries = libraries,
+                            onNavigate = ::handleNotificationRoute,
+                            onAcceptInvite = { acceptTogetherInvite(it) },
+                            focusTrigger = tabSelectionNonce,
+                        )
+                        NavTab.Settings -> SettingsScreen(
+                            container = container,
+                            authSession = authSession,
+                            router = router,
+                            focusTrigger = tabSelectionNonce,
+                            onOpenProfiles = { onPickTab(NavTab.Profiles) },
+                            onJoinedTogether = { membership ->
+                                router.resetToHome()
+                                router.startPlayback(
+                                    PlaybackLaunchRequest(membership.room.value.itemId, membership.expectedPositionMs().toLong()),
+                                )
+                            },
+                        )
+                        NavTab.Profiles -> ProfilesScreen(
+                            authSession = authSession,
+                            router = router,
+                            onSwitched = ::backToHome,
+                            focusTrigger = tabSelectionNonce,
+                        )
                     }
                 }
             }
@@ -285,7 +485,9 @@ fun SignedInShell(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Exact lune-apple tab order: Home -> Libraries -> My List -> Requests -> Search -> Settings
+                fun isSelected(tab: NavTab) = currentDestination == null && selectedTab == tab
+
+                // lune-apple tvOS order: Home, Search, My List · Libraries (+ Collections) · Discover (Requests)
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -295,62 +497,58 @@ fun SignedInShell(
                     SidebarNavItem(
                         label = "Home",
                         icon = Icons.Filled.Home,
-                        selected = currentDestination == null && selectedTab == NavTab.Home,
+                        selected = isSelected(NavTab.Home),
                         modifier = Modifier.focusRequester(requesterFor(NavTab.Home)),
                         onClick = { onPickTab(NavTab.Home) },
                     )
-
-                    if (libraries.isNotEmpty()) {
-                        libraries.forEach { lib ->
-                            val tab = NavTab.Library(lib.id, lib.name, lib.kind)
-                            val icon = when (lib.kind) {
-                                "movies" -> Icons.Filled.LocalMovies
-                                "shows", "anime" -> Icons.Filled.LiveTv
-                                else -> Icons.Filled.VideoLibrary
-                            }
-                            SidebarNavItem(
-                                label = lib.name,
-                                icon = icon,
-                                selected = currentDestination == null && selectedTab == tab,
-                                modifier = Modifier.focusRequester(requesterFor(tab)),
-                                onClick = { onPickTab(tab) },
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp, horizontal = 8.dp)
-                            .height(1.dp)
-                            .background(colors.hairline.copy(alpha = 0.65f)),
+                    SidebarNavItem(
+                        label = "Search",
+                        icon = Icons.Filled.Search,
+                        selected = isSelected(NavTab.Search),
+                        modifier = Modifier.focusRequester(requesterFor(NavTab.Search)),
+                        onClick = { onPickTab(NavTab.Search) },
                     )
-
                     SidebarNavItem(
                         label = "My List",
                         icon = Icons.Filled.Bookmark,
-                        selected = currentDestination == null && selectedTab == NavTab.MyList,
+                        selected = isSelected(NavTab.MyList),
                         modifier = Modifier.focusRequester(requesterFor(NavTab.MyList)),
                         onClick = { onPickTab(NavTab.MyList) },
                     )
 
-                    if (authenticated.systemInfo.requestsEnabled && authenticated.user.canRequest) {
+                    if (libraries.isNotEmpty() || collectionsEnabled) {
+                        SidebarSectionHeader("Libraries")
+                        libraries.forEach { lib ->
+                            val tab = NavTab.Library(lib.id, lib.name, lib.kind)
+                            SidebarNavItem(
+                                label = lib.name,
+                                icon = libraryIcon(lib.kind),
+                                selected = isSelected(tab),
+                                modifier = Modifier.focusRequester(requesterFor(tab)),
+                                onClick = { onPickTab(tab) },
+                            )
+                        }
+                        if (collectionsEnabled) {
+                            SidebarNavItem(
+                                label = "Collections",
+                                icon = Icons.Filled.GridView,
+                                selected = isSelected(NavTab.Collections),
+                                modifier = Modifier.focusRequester(requesterFor(NavTab.Collections)),
+                                onClick = { onPickTab(NavTab.Collections) },
+                            )
+                        }
+                    }
+
+                    if (canAccessRequests) {
+                        SidebarSectionHeader("Discover")
                         SidebarNavItem(
                             label = "Requests",
                             icon = Icons.AutoMirrored.Filled.PlaylistAdd,
-                            selected = currentDestination == null && selectedTab == NavTab.Requests,
+                            selected = isSelected(NavTab.Requests),
                             modifier = Modifier.focusRequester(requesterFor(NavTab.Requests)),
                             onClick = { onPickTab(NavTab.Requests) },
                         )
                     }
-
-                    SidebarNavItem(
-                        label = "Search",
-                        icon = Icons.Filled.Search,
-                        selected = currentDestination == null && selectedTab == NavTab.Search,
-                        modifier = Modifier.focusRequester(requesterFor(NavTab.Search)),
-                        onClick = { onPickTab(NavTab.Search) },
-                    )
                 }
 
                 Box(
@@ -361,13 +559,34 @@ fun SignedInShell(
                         .background(colors.hairline.copy(alpha = 0.65f)),
                 )
 
-                SidebarNavItem(
-                    label = "Settings",
-                    icon = Icons.Filled.Settings,
-                    selected = currentDestination == null && selectedTab == NavTab.Settings,
-                    modifier = Modifier.focusRequester(requesterFor(NavTab.Settings)),
-                    onClick = { onPickTab(NavTab.Settings) },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (showNotificationsEntry) {
+                        SidebarNavItem(
+                            label = "Notifications",
+                            icon = if (totalNotificationsBadge > 0) Icons.Filled.NotificationsActive else Icons.Filled.Notifications,
+                            selected = isSelected(NavTab.Notifications),
+                            badge = totalNotificationsBadge.takeIf { it > 0 }?.let { NotificationsFormat.badgeLabel(it) },
+                            modifier = Modifier.focusRequester(requesterFor(NavTab.Notifications)),
+                            onClick = { onPickTab(NavTab.Notifications) },
+                        )
+                    }
+                    SidebarNavItem(
+                        label = "Settings",
+                        icon = Icons.Filled.Settings,
+                        selected = isSelected(NavTab.Settings),
+                        modifier = Modifier.focusRequester(requesterFor(NavTab.Settings)),
+                        onClick = { onPickTab(NavTab.Settings) },
+                    )
+                    val activeUser = authSession.currentUser ?: user
+                    SidebarNavItem(
+                        label = activeUser.displayName,
+                        icon = null,
+                        leading = { ProfileAvatar(activeUser.avatarUrl, activeUser.avatarIcon, size = 22.dp) },
+                        selected = isSelected(NavTab.Profiles),
+                        modifier = Modifier.focusRequester(requesterFor(NavTab.Profiles)),
+                        onClick = { onPickTab(NavTab.Profiles) },
+                    )
+                }
             }
         }
 
@@ -376,21 +595,82 @@ fun SignedInShell(
             LunePlayerScreen(
                 authSession = authSession,
                 launchRequest = request,
+                together = container.together,
                 onPlayNext = { nextReq -> router.startPlayback(nextReq) },
                 onDismiss = { router.dismissPlayback() },
             )
         }
     }
+
+    // ── Watch Together alerts ────────────────────────────────────────────────
+    val rejoin = pendingRejoin
+    val invite = incomingInvite
+    if (rejoin != null && activePlayback == null) {
+        val others = rejoin.room.members.filter { it.id != rejoin.memberId }.map { it.displayName }
+        val code = TogetherCode.format(rejoin.room.code)
+        LuneAlert(
+            title = "Rejoin Watch Together?",
+            message = if (others.isEmpty()) {
+                "You’re still in room $code."
+            } else {
+                "You’re still in room $code with ${WatchTogetherCoordinator.formatNames(others)}."
+            },
+            onDismiss = { container.together.clearPendingRejoin() },
+            actions = listOf(
+                AlertAction("Rejoin", primary = true) { rejoinTogether(rejoin) },
+                AlertAction("Leave Room", destructive = true) { scope.launch { container.together.declineRejoin(rejoin) } },
+            ),
+        )
+    } else if (invite != null && activePlayback == null) {
+        val title = inviteItems.let { container.together.itemTitle(invite) }
+        val stateText = if (invite.state == TogetherPlaybackState.LOBBY) "Waiting to start" else "Already watching"
+        LuneAlert(
+            title = "Watch Together Invite",
+            message = "${invite.fromDisplayName} invited you to watch $title. $stateText.",
+            onDismiss = { container.together.dismissIncomingInvite() },
+            actions = listOf(
+                AlertAction("Join", primary = true) { scope.launch { acceptTogetherInvite(invite) } },
+                AlertAction("Decline", destructive = true) { scope.launch { runCatching { container.together.declineInvite(invite) } } },
+                AlertAction("Later") { container.together.dismissIncomingInvite() },
+            ),
+        )
+    }
+    }
+}
+
+private const val LIVE_EVENT_REFRESH_INTERVAL_MS = 2_000L
+
+private fun libraryIcon(kind: String): ImageVector = when (kind.lowercase()) {
+    "movies" -> Icons.Filled.LocalMovies
+    "shows" -> Icons.Filled.LiveTv
+    "anime" -> Icons.Filled.AutoAwesome
+    "music" -> Icons.Filled.MusicNote
+    else -> Icons.Filled.Folder
+}
+
+@Composable
+private fun SidebarSectionHeader(title: String) {
+    val colors = LuneThemeTokens.colors
+    Text(
+        text = title.uppercase(),
+        color = colors.inkMuted,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 1.2.sp,
+        modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 4.dp),
+    )
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun SidebarNavItem(
     label: String,
-    icon: ImageVector,
+    icon: ImageVector?,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    badge: String? = null,
+    leading: (@Composable () -> Unit)? = null,
 ) {
     val colors = LuneThemeTokens.colors
     var isFocused by remember { mutableStateOf(false) }
@@ -435,12 +715,16 @@ private fun SidebarNavItem(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
             }
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = fgColor,
-                modifier = Modifier.size(19.dp),
-            )
+            if (leading != null) {
+                leading()
+            } else if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = fgColor,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
             Spacer(modifier = Modifier.width(12.dp))
             Text(
                 text = label,
@@ -449,7 +733,23 @@ private fun SidebarNavItem(
                 fontWeight = if (selected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            if (badge != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (isFocused) focusedFg else colors.telemetry)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = badge,
+                        color = if (isFocused) focusedBg else Color.Black,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
         }
     }
 }

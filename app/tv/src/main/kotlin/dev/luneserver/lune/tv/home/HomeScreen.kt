@@ -1,5 +1,6 @@
 package dev.luneserver.lune.tv.home
 
+import dev.luneserver.lune.tv.watchnext.WatchNextSync
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -68,6 +69,19 @@ import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 import dev.luneserver.lune.tv.navigation.AppDestination
 import dev.luneserver.lune.tv.navigation.AppRouter
 import dev.luneserver.lune.tv.navigation.PlaybackLaunchRequest
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import dev.luneserver.lune.core.network.models.RecentlyAddedEntryDTO
+import dev.luneserver.lune.core.network.models.TogetherInvite
+import dev.luneserver.lune.core.network.models.TogetherPlaybackState
+import dev.luneserver.lune.core.ui.components.LuneRatingBadgesRow
+import dev.luneserver.lune.core.ui.components.ratingBadges
+import dev.luneserver.lune.core.ui.tokens.LuneRadius
+import dev.luneserver.lune.tv.profiles.ProfileAvatar
+import dev.luneserver.lune.tv.together.WatchTogetherCoordinator
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -75,18 +89,50 @@ import kotlinx.coroutines.launch
 
 private data class RecentShelf(
     val library: LibraryDTO,
-    val series: List<SeriesSummaryDTO>,
-    val items: List<MediaItemSummaryDTO>,
+    val entries: List<RecentlyAddedEntryDTO>,
 )
+
+private const val RECENT_SHELF_LIMIT = 15
+
+/**
+ * Recently Added entries for one library from `GET /libraries/{id}/recent` (new episodes grouped by
+ * series). Older servers without the endpoint fall back to the newest titles.
+ */
+internal suspend fun loadRecentEntries(client: LuneClient, libraryId: String, libraryKind: String?, limit: Int): List<RecentlyAddedEntryDTO> {
+    try {
+        return client.recentlyAdded(libraryId, limit)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // Fall through to the legacy listing.
+    }
+    return if (libraryKind == "shows" || libraryKind == "anime") {
+        runCatching { client.series(SeriesListQuery(libraryId = libraryId, sort = "recent")) }
+            .getOrDefault(emptyList())
+            .take(limit)
+            .map { RecentlyAddedEntryDTO(type = "series", series = it) }
+    } else {
+        runCatching { client.items(MediaListQuery(libraryId = libraryId, sort = "recent", limit = limit)).items }
+            .getOrDefault(emptyList())
+            .map { RecentlyAddedEntryDTO(type = "item", item = it) }
+    }
+}
 
 @Composable
 fun HomeScreen(
     authSession: AuthSession,
     router: AppRouter,
     libraries: List<LibraryDTO>,
+    together: WatchTogetherCoordinator? = null,
+    onAcceptInvite: (TogetherInvite) -> Unit = {},
+    watchNext: WatchNextSync? = null,
 ) {
     val colors = LuneThemeTokens.colors
     val scope = rememberCoroutineScope()
+    val emptyInvites = remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList<TogetherInvite>()) }
+    val invites by (together?.invites ?: emptyInvites).collectAsState()
+    val inviteItems by (together?.inviteItems ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap()) }).collectAsState()
+    val showInvites = authSession.watchTogetherEnabled && invites.isNotEmpty()
     val epoch by router.libraryRefreshEpoch.collectAsState()
     val user = authSession.currentUser
     val prefs = user?.preferences
@@ -96,6 +142,7 @@ fun HomeScreen(
     val combineNextUp = prefs?.combineNextUp ?: true
 
     var loading by remember { mutableStateOf(true) }
+    var homeLoaded by remember { mutableStateOf(false) }
     var continueItems by remember { mutableStateOf<List<ContinueWatchingItemDTO>>(emptyList()) }
     var nextUpItems by remember { mutableStateOf<List<NextUpItemDTO>>(emptyList()) }
     var watchlistItems by remember { mutableStateOf<List<MediaItemSummaryDTO>>(emptyList()) }
@@ -124,38 +171,31 @@ fun HomeScreen(
                 val nuDef = async { runCatching { authSession.client.nextUp(20) }.getOrDefault(emptyList()) }
                 val wlDef = async { runCatching { authSession.client.watchlist(limit = 20).items }.getOrDefault(emptyList()) }
                 val shelvesDef = libraries.map { lib ->
-                    async {
-                        if (lib.kind == "shows" || lib.kind == "anime") {
-                            val s = runCatching {
-                                authSession.client.series(SeriesListQuery(libraryId = lib.id, sort = "recent"))
-                            }.getOrDefault(emptyList()).take(18)
-                            RecentShelf(lib, series = s, items = emptyList())
-                        } else {
-                            val it = runCatching {
-                                authSession.client.items(MediaListQuery(libraryId = lib.id, sort = "recent", limit = 18)).items
-                            }.getOrDefault(emptyList())
-                            RecentShelf(lib, series = emptyList(), items = it)
-                        }
-                    }
+                    async { RecentShelf(lib, loadRecentEntries(authSession.client, lib.id, lib.kind, RECENT_SHELF_LIMIT)) }
                 }
                 continueItems = cwDef.await()
                 nextUpItems = nuDef.await()
                 watchlistItems = wlDef.await()
-                recentShelves = shelvesDef.map { it.await() }.filter { it.series.isNotEmpty() || it.items.isNotEmpty() }
+                recentShelves = shelvesDef.map { it.await() }.filter { it.entries.isNotEmpty() }
             }
         }
         loading = false
+        homeLoaded = true
+    }
+
+    // Mirror Continue Watching / Next Up onto the home screen's Watch Next row (tvOS Top Shelf).
+    LaunchedEffect(homeLoaded, continueItems, nextUpItems, combineNextUp) {
+        if (homeLoaded) watchNext?.sync(continueItems, nextUpItems, combineNextUp)
     }
 
     val featuredUpNext = remember(featuredUpNextKey, combinedUpNext) {
         combinedUpNext.firstOrNull { it.key == featuredUpNextKey } ?: combinedUpNext.firstOrNull()
     }
-    val fallbackRecentItem = remember(recentShelves) {
-        recentShelves.firstNotNullOfOrNull { it.items.firstOrNull() }
+    val fallbackRecentEntry = remember(recentShelves) {
+        recentShelves.firstNotNullOfOrNull { it.entries.firstOrNull() }
     }
-    val fallbackRecentSeries = remember(recentShelves) {
-        recentShelves.firstNotNullOfOrNull { it.series.firstOrNull() }
-    }
+    val fallbackRecentItem = fallbackRecentEntry?.takeIf { !it.isSeries }?.item
+    val fallbackRecentSeries = fallbackRecentEntry?.takeIf { it.isSeries }?.series
 
     if (loading && combinedUpNext.isEmpty() && recentShelves.isEmpty()) {
         Box(
@@ -215,6 +255,33 @@ fun HomeScreen(
                         router.navigate(AppDestination.SeriesDetail(libId, title))
                     },
                 )
+            }
+        }
+
+        // ── Watch Together Invites ───────────────────────────────────────────
+        if (showInvites && together != null) {
+            item(key = "together_invites") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Watch Together Invites",
+                        color = colors.ink,
+                        style = LuneFont.sectionTitle,
+                        modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        items(invites, key = { it.roomId }) { invite ->
+                            TogetherInviteCard(
+                                invite = invite,
+                                title = inviteItems.let { together.itemTitle(invite) },
+                                onJoin = { onAcceptInvite(invite) },
+                                onDecline = { scope.launch { runCatching { together.declineInvite(invite) } } },
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -282,13 +349,7 @@ fun HomeScreen(
                                 subtitle = item.year?.toString(),
                                 posterUrl = item.posterUrl,
                                 enabledBadges = enabledBadges,
-                                badgeData = PosterBadgeData(
-                                    videoWidth = item.videoWidth,
-                                    videoHeight = item.videoHeight,
-                                    videoHdr = item.videoHdr,
-                                    dualAudio = item.dualAudio,
-                                    rating = item.rating,
-                                ),
+                                badgeData = PosterBadgeData.of(item),
                                 onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
                             )
                         }
@@ -315,7 +376,7 @@ fun HomeScreen(
                     LuneGlassButton(
                         text = "See All",
                         onClick = {
-                            router.navigate(AppDestination.RecentLibrary(shelf.library.id, shelf.library.name))
+                            router.navigate(AppDestination.RecentLibrary(shelf.library.id, shelf.library.name, shelf.library.kind))
                         },
                     )
                 }
@@ -323,44 +384,31 @@ fun HomeScreen(
                     contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
                     horizontalArrangement = Arrangement.spacedBy(LuneSpacing.cardSpacing),
                 ) {
-                    if (shelf.series.isNotEmpty()) {
-                        items(shelf.series, key = { it.stableId }) { s ->
+                    items(shelf.entries, key = { it.id }) { entry ->
+                        val series = entry.series
+                        val item = entry.item
+                        if (entry.isSeries && series != null) {
                             LunePosterCard(
-                                title = s.title,
-                                subtitle = listOfNotNull(
-                                    s.year?.toString(),
-                                    if (s.episodeCount > 0) "${s.episodeCount} eps" else null,
-                                ).joinToString(" · "),
-                                posterUrl = s.posterUrl,
+                                title = series.title,
+                                subtitle = if (entry.newEpisodeCount > 0) {
+                                    LuneFormat.newEpisodesSubtitle(entry.newEpisodeCount)
+                                } else {
+                                    LuneFormat.cardSubtitle(series)
+                                },
+                                posterUrl = series.posterUrl,
                                 enabledBadges = enabledBadges,
-                                badgeData = PosterBadgeData(
-                                    videoWidth = s.videoWidth,
-                                    videoHeight = s.videoHeight,
-                                    videoHdr = s.videoHdr,
-                                    dualAudio = s.dualAudio,
-                                    seasonCount = s.seasonCount,
-                                    rating = s.rating,
-                                ),
-                                onClick = { router.navigate(AppDestination.SeriesDetail(s.libraryId, s.title)) },
+                                badgeData = PosterBadgeData.of(series),
+                                watched = entry.watched,
+                                onClick = { router.navigate(AppDestination.SeriesDetail(series.libraryId, series.title)) },
                             )
-                        }
-                    } else {
-                        items(shelf.items, key = { it.id }) { item ->
+                        } else if (item != null) {
                             LunePosterCard(
-                                title = item.title,
-                                subtitle = listOfNotNull(
-                                    item.year?.toString(),
-                                    LuneFormat.formatDuration(item.durationMs).takeIf { it.isNotEmpty() },
-                                ).joinToString(" · "),
+                                title = LuneFormat.cardTitle(item),
+                                subtitle = LuneFormat.recentCardSubtitle(item),
                                 posterUrl = item.posterUrl,
                                 enabledBadges = enabledBadges,
-                                badgeData = PosterBadgeData(
-                                    videoWidth = item.videoWidth,
-                                    videoHeight = item.videoHeight,
-                                    videoHdr = item.videoHdr,
-                                    dualAudio = item.dualAudio,
-                                    rating = item.rating,
-                                ),
+                                badgeData = PosterBadgeData.of(item),
+                                watched = entry.watched,
                                 onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
                             )
                         }
@@ -457,6 +505,12 @@ private fun HomeHeroBanner(
         else -> null
     }
     val overview = upNext?.item?.overview ?: fallbackItem?.overview ?: fallbackSeries?.overview
+    val heroRatings = when {
+        upNext != null -> ratingBadges(upNext.item.rating, upNext.item.ratingVotes, upNext.item.externalRatings, upNext.item.kind == "episode")
+        fallbackItem != null -> ratingBadges(fallbackItem.rating, fallbackItem.ratingVotes, fallbackItem.externalRatings, fallbackItem.kind == "episode")
+        fallbackSeries != null -> ratingBadges(fallbackSeries.rating, fallbackSeries.ratingVotes, fallbackSeries.externalRatings, false)
+        else -> emptyList()
+    }
 
     Box(
         modifier = Modifier
@@ -513,6 +567,9 @@ private fun HomeHeroBanner(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (heroRatings.isNotEmpty()) {
+                LuneRatingBadgesRow(items = heroRatings)
+            }
             if (!overview.isNullOrBlank()) {
                 Text(
                     text = overview,
@@ -563,6 +620,39 @@ private fun HomeHeroBanner(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TogetherInviteCard(
+    invite: TogetherInvite,
+    title: String,
+    onJoin: () -> Unit,
+    onDecline: () -> Unit,
+) {
+    val colors = LuneThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(LuneRadius.lg))
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, RoundedCornerShape(LuneRadius.lg))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ProfileAvatar(invite.fromAvatarUrl, invite.fromAvatarIcon, size = 36.dp)
+        Column(modifier = Modifier.widthIn(min = 140.dp, max = 220.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("${invite.fromDisplayName} invited you", color = colors.telemetry, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(title, color = colors.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "${if (invite.state == TogetherPlaybackState.LOBBY) "Waiting to start" else "Already watching"} · ${invite.memberCount} in the room",
+                color = colors.inkSecondary,
+                fontSize = 11.sp,
+                maxLines = 1,
+            )
+        }
+        LunePrimaryButton(text = "Join", icon = Icons.Filled.Group, onClick = onJoin)
+        LuneGlassButton(text = "Decline", onClick = onDecline)
     }
 }
 
