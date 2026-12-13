@@ -7,19 +7,26 @@ import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import dev.luneserver.lune.core.ui.components.LocalLuneArtworkContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,19 +35,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ClosedCaption
-import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.HighQuality
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -90,9 +93,8 @@ import dev.luneserver.lune.core.network.playback.SkipState
 import dev.luneserver.lune.core.network.playback.UpNextPhase
 import dev.luneserver.lune.core.network.playback.UpNextTiming
 import dev.luneserver.lune.core.ui.components.LuneArtworkImage
-import dev.luneserver.lune.core.ui.components.LuneBackdropCard
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
-import dev.luneserver.lune.core.ui.components.LunePillBadge
+import dev.luneserver.lune.core.ui.components.LuneIconButton
 import dev.luneserver.lune.core.ui.components.LunePrimaryButton
 import dev.luneserver.lune.core.ui.format.LuneFormat
 import dev.luneserver.lune.core.ui.tokens.LuneFont
@@ -103,6 +105,7 @@ import dev.luneserver.lune.tv.navigation.PlaybackLaunchRequest
 import kotlinx.coroutines.delay
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.runtime.collectAsState
+import androidx.tv.material3.Icon
 import dev.luneserver.lune.core.network.models.TogetherPlaybackState
 import dev.luneserver.lune.tv.together.WatchTogetherCoordinator
 import dev.luneserver.lune.tv.together.WatchTogetherLobbyCard
@@ -111,19 +114,6 @@ import dev.luneserver.lune.tv.together.WatchTogetherSession
 import dev.luneserver.lune.tv.together.WatchTogetherStatusPill
 import dev.luneserver.lune.tv.together.togetherStatusText
 import kotlinx.coroutines.launch
-
-private enum class PlayerDrawerTab(val label: String) {
-    INFO("Info"),
-    CHAPTERS("Chapters"),
-    MEDIA_INFO("Media Info"),
-}
-
-private val QUALITY_PRESETS: List<Pair<Long?, String>> = listOf(
-    null to "Original",
-    20_000_000L to "20 Mbps",
-    10_000_000L to "10 Mbps",
-    5_000_000L to "5 Mbps",
-)
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -155,12 +145,17 @@ fun LunePlayerScreen(
         var isPlaying by remember { mutableStateOf(true) }
         var isBuffering by remember { mutableStateOf(true) }
         var positionMs by remember { mutableLongStateOf(0L) }
+        var bufferedPositionMs by remember { mutableLongStateOf(0L) }
         var durationMs by remember { mutableLongStateOf(0L) }
         var hasEnded by remember { mutableStateOf(false) }
 
         var hudVisible by remember { mutableStateOf(true) }
         var hudInteractionNonce by remember { mutableIntStateOf(0) }
         var activeDrawerTab by remember { mutableStateOf<PlayerDrawerTab?>(null) }
+        var activeMenu by remember { mutableStateOf<PlayerMenuSheet?>(null) }
+        val scrubberFocusRequester = remember { FocusRequester() }
+        val infoTabFocusRequester = remember { FocusRequester() }
+        val skipPillFocusRequester = remember { FocusRequester() }
 
         val skipTracker = remember(launchRequest.itemId) { SkipSegmentTracker() }
         var skipState by remember(launchRequest.itemId) { mutableStateOf(SkipState.None) }
@@ -365,8 +360,10 @@ fun LunePlayerScreen(
             var lastSyncTime = System.currentTimeMillis()
             while (true) {
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val buf = exoPlayer.bufferedPosition.coerceAtLeast(0L)
                 val dur = exoPlayer.duration.takeIf { it > 0 } ?: durationMs
                 positionMs = pos
+                bufferedPositionMs = buf
                 if (dur > 0) durationMs = dur
 
                 val isEp = detail?.kind == "episode"
@@ -473,32 +470,142 @@ fun LunePlayerScreen(
             commitScrub()
         }
 
-        // Auto-hide HUD after 5s while playing and no drawer open
-        LaunchedEffect(hudVisible, isPlaying, activeDrawerTab, hudInteractionNonce, scrubTargetMs) {
-            if (hudVisible && isPlaying && activeDrawerTab == null && scrubTargetMs == null) {
-                delay(5_000L)
-                hudVisible = false
+        val resolvedChapters = remember(plan, detail) {
+            plan?.chapters?.takeIf { it.isNotEmpty() } ?: detail?.chapters.orEmpty()
+        }
+        val availableInfoTabs = remember(detail, resolvedChapters) {
+            buildList {
+                if (detail != null) add(PlayerDrawerTab.INFO)
+                if (resolvedChapters.isNotEmpty()) add(PlayerDrawerTab.CHAPTERS)
+                if (detail != null) add(PlayerDrawerTab.MEDIA_INFO)
             }
         }
-
-        BackHandler {
-            when {
-                scrubTargetMs != null -> scrubTargetMs = null
-                showTogetherPanel -> showTogetherPanel = false
-                isInTogetherLobby -> onDismiss()
-                upNextPhase != null && !upNextDismissed -> {
-                    upNextDismissed = true
-                    skipState.segment?.let { skipTracker.markHandled(it) }
+        val effectiveAudioIdx = selectedAudioIdx ?: plan?.selectedAudioIndex
+        val effectiveSubtitleId = selectedSubtitleId
+            ?: plan?.selectedSubtitleIndex?.toString()
+            ?: PlaybackLaunchRequest.SUBTITLES_OFF_ID
+        val subtitlesActive = effectiveSubtitleId != PlaybackLaunchRequest.SUBTITLES_OFF_ID
+        val formatPills = remember(detail, plan, effectiveAudioIdx, subtitlesActive) {
+            buildList {
+                LuneFormat.formatResolution(detail?.videoWidth, detail?.videoHeight)?.let { add(it) }
+                LuneFormat.formatHdr(detail?.videoHdr)?.let { add(it) }
+                val activeChannels = plan?.audioTracks?.firstOrNull { it.index == effectiveAudioIdx }?.channels
+                    ?: detail?.audioChannels
+                if (activeChannels != null && activeChannels > 2) {
+                    LuneFormat.formatChannels(activeChannels)?.let { add(it) }
                 }
-                activeDrawerTab != null -> activeDrawerTab = null
-                hudVisible -> hudVisible = false
-                else -> onDismiss()
+                if (subtitlesActive) add("CC")
             }
         }
 
         fun revealHud() {
             hudVisible = true
             hudInteractionNonce++
+        }
+
+        fun applySubtitleSelection(targetId: String) {
+            selectedSubtitleId = targetId
+            if (targetId == PlaybackLaunchRequest.SUBTITLES_OFF_ID) {
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+            } else {
+                val textGroup = exoPlayer.currentTracks.groups.firstOrNull { g ->
+                    g.type == C.TRACK_TYPE_TEXT && (0 until g.length).any { i ->
+                        g.getTrackFormat(i).id == targetId
+                    }
+                }
+                val builder = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                if (textGroup != null) {
+                    val idx = (0 until textGroup.length).firstOrNull { i ->
+                        textGroup.getTrackFormat(i).id == targetId
+                    } ?: 0
+                    builder.setOverrideForType(TrackSelectionOverride(textGroup.mediaTrackGroup, idx))
+                }
+                exoPlayer.trackSelectionParameters = builder.build()
+            }
+            revealHud()
+        }
+
+        fun updateSubtitleStyle(next: SubtitleStyle) {
+            subtitleStyle = next
+            hudInteractionNonce++
+            scope.launch {
+                runCatching { authSession.updatePreferences { it.copy(subtitleStyle = next) } }
+            }
+        }
+
+        fun performSkipSegment(seg: dev.luneserver.lune.core.network.playback.SkipSegment) {
+            if (togetherSync.isActive && !togetherSync.mayControl()) return
+            skipTracker.markHandled(seg)
+            if (skipState.endsPlayback && nextEpisode != null) {
+                playNextEpisode(nextEpisode!!)
+            } else {
+                userSeek(seg.endMs)
+            }
+        }
+
+        // Pausing reveals and holds the HUD (matching lune-apple).
+        LaunchedEffect(isPlaying, isInTogetherLobby, upNextPhase, upNextDismissed) {
+            if (!isPlaying && !isInTogetherLobby && (upNextPhase == null || upNextDismissed)) {
+                hudVisible = true
+            }
+        }
+
+        // Auto-hide HUD after 5s while playing and no drawer/menu/panel/scrub active.
+        LaunchedEffect(hudVisible, isPlaying, activeDrawerTab, activeMenu, showTogetherPanel, hudInteractionNonce, scrubTargetMs) {
+            if (hudVisible && isPlaying && activeDrawerTab == null && activeMenu == null && !showTogetherPanel && scrubTargetMs == null) {
+                delay(5_000L)
+                hudVisible = false
+            }
+        }
+
+        // Restore focus onto the scrubber (or first Info tab) when the HUD or drawer opens/closes.
+        // Keyed on `isDrawerOpen` (not `activeDrawerTab`) so switching tabs never snaps focus back to Info.
+        val isDrawerOpen = activeDrawerTab != null
+        LaunchedEffect(hudVisible, isDrawerOpen, activeMenu, showTogetherPanel, isInTogetherLobby, upNextPhase, upNextDismissed) {
+            if (isInTogetherLobby || showTogetherPanel || activeMenu != null) return@LaunchedEffect
+            if (upNextPhase != null && !upNextDismissed) return@LaunchedEffect
+            if (hudVisible) {
+                delay(40)
+                if (isDrawerOpen) {
+                    runCatching { infoTabFocusRequester.requestFocus() }
+                } else {
+                    runCatching { scrubberFocusRequester.requestFocus() }
+                }
+            }
+        }
+
+        // Focus the floating Skip pill when it appears over hidden-HUD video so Select skips immediately.
+        LaunchedEffect(hudVisible, skipState.segment?.id, upNextPhase, upNextDismissed, isInTogetherLobby) {
+            if (!hudVisible && skipState.segment != null && (upNextPhase == null || upNextDismissed) && !isInTogetherLobby) {
+                delay(40)
+                runCatching { skipPillFocusRequester.requestFocus() }
+            }
+        }
+
+        BackHandler {
+            val activeSeg = skipState.segment
+            when {
+                activeMenu == PlayerMenuSheet.SUBTITLE_STYLE -> activeMenu = PlayerMenuSheet.SUBTITLES
+                activeMenu != null -> activeMenu = null
+                scrubTargetMs != null -> scrubTargetMs = null
+                showTogetherPanel -> showTogetherPanel = false
+                isInTogetherLobby -> onDismiss()
+                upNextPhase != null && !upNextDismissed -> {
+                    upNextDismissed = true
+                    activeSeg?.let { skipTracker.markHandled(it) }
+                }
+                !hudVisible && activeSeg != null && skipState.countdownRemaining != null -> {
+                    skipTracker.markHandled(activeSeg)
+                }
+                activeDrawerTab != null -> activeDrawerTab = null
+                hudVisible -> hudVisible = false
+                else -> onDismiss()
+            }
         }
 
         Box(
@@ -508,7 +615,8 @@ fun LunePlayerScreen(
                 .focusable()
                 .onPreviewKeyEvent { ev ->
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    // The lobby and room panel own the remote while they are showing.
+                    // Dialogs, the lobby, and the room panel own the remote while they are showing.
+                    if (activeMenu != null) return@onPreviewKeyEvent false
                     if ((isInTogetherLobby || showTogetherPanel) &&
                         ev.nativeKeyEvent.keyCode != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
                     ) {
@@ -518,7 +626,7 @@ fun LunePlayerScreen(
                     val isLeft = keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND
                     val isRight = keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
                     // Scrub with the HUD hidden, on the focused timeline, or while a scrub is pending.
-                    if ((isLeft || isRight) && upNextPhase == null &&
+                    if ((isLeft || isRight) && (upNextPhase == null || upNextDismissed) &&
                         (!hudVisible || scrubberFocused || scrubTargetMs != null)
                     ) {
                         stepScrub(forward = isRight, repeatCount = ev.nativeKeyEvent.repeatCount)
@@ -534,18 +642,26 @@ fun LunePlayerScreen(
                     }
                     when (keyCode) {
                         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
-                            togglePlayPause()
+                            if (scrubTargetMs != null) commitScrub() else togglePlayPause()
                             revealHud()
                             true
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                            if (!hudVisible && upNextPhase == null) {
-                                togglePlayPause()
-                                revealHud()
-                                true
-                            } else {
-                                hudInteractionNonce++
-                                false
+                            when {
+                                !hudVisible && (upNextPhase == null || upNextDismissed) && skipState.segment == null -> {
+                                    togglePlayPause()
+                                    revealHud()
+                                    true
+                                }
+                                hudVisible && scrubberFocused -> {
+                                    togglePlayPause()
+                                    revealHud()
+                                    true
+                                }
+                                else -> {
+                                    hudInteractionNonce++
+                                    false
+                                }
                             }
                         }
                         KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND,
@@ -554,22 +670,29 @@ fun LunePlayerScreen(
                             false
                         }
                         KeyEvent.KEYCODE_DPAD_DOWN -> {
-                            if (!hudVisible) {
-                                revealHud()
-                                activeDrawerTab = PlayerDrawerTab.INFO
-                                true
-                            } else {
-                                hudInteractionNonce++
-                                false
+                            when {
+                                !hudVisible -> {
+                                    revealHud()
+                                    if (availableInfoTabs.isNotEmpty()) activeDrawerTab = availableInfoTabs.first()
+                                    true
+                                }
+                                scrubberFocused && activeDrawerTab == null && availableInfoTabs.isNotEmpty() -> {
+                                    activeDrawerTab = availableInfoTabs.first()
+                                    revealHud()
+                                    true
+                                }
+                                else -> {
+                                    hudInteractionNonce++
+                                    false
+                                }
                             }
                         }
                         KeyEvent.KEYCODE_DPAD_UP -> {
-                            if (activeDrawerTab != null) {
-                                activeDrawerTab = null
+                            if (!hudVisible) {
                                 revealHud()
                                 true
                             } else {
-                                revealHud()
+                                hudInteractionNonce++
                                 false
                             }
                         }
@@ -639,197 +762,157 @@ fun LunePlayerScreen(
                 }
             }
 
-            // ── Floating Skip Segment Pill (when Up Next is not showing) ─────
+            // ── Floating Skip Segment Pill (when HUD & Up Next are hidden, matching lune-apple) ──
             val activeSeg = skipState.segment
-            if (activeSeg != null && (upNextPhase == null || upNextDismissed)) {
+            if (activeSeg != null && !hudVisible && (upNextPhase == null || upNextDismissed) && !isInTogetherLobby) {
                 val label = skipState.countdownRemaining?.let { activeSeg.countdownLabel(it) } ?: activeSeg.skipLabel
-                Row(
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 48.dp, bottom = if (hudVisible) 156.dp else 44.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(end = 40.dp, bottom = 40.dp),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (skipState.countdownRemaining != null) {
-                        LuneGlassButton(
-                            text = "Watch",
-                            onClick = { skipTracker.markHandled(activeSeg) },
-                        )
-                    }
                     LunePrimaryButton(
                         text = label,
                         icon = Icons.Filled.SkipNext,
-                        onClick = {
-                            if (togetherSync.isActive && !togetherSync.mayControl()) return@LunePrimaryButton
-                            skipTracker.markHandled(activeSeg)
-                            if (skipState.endsPlayback && nextEpisode != null) {
-                                playNextEpisode(nextEpisode!!)
-                            } else {
-                                userSeek(activeSeg.endMs)
-                            }
-                        },
+                        modifier = Modifier.focusRequester(skipPillFocusRequester),
+                        onClick = { performSkipSegment(activeSeg) },
                     )
+                    if (skipState.countdownRemaining != null) {
+                        Text(
+                            text = "Press Back to keep watching",
+                            color = colors.accent.copy(alpha = 0.75f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
             }
 
-            // ── Main Liquid-Style Dark HUD ───────────────────────────────────
+            // ── Main Apple-Matched Cinema Transport HUD ──────────────────────
             AnimatedVisibility(
                 visible = hudVisible && (upNextPhase == null || upNextDismissed) && !isInTogetherLobby,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(180)),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to Color.Black.copy(alpha = 0.65f),
-                                0.35f to Color.Transparent,
-                                0.65f to Color.Transparent,
-                                1.0f to Color.Black.copy(alpha = 0.88f),
-                            )
+                val showInfoPanel = activeDrawerTab != null && availableInfoTabs.isNotEmpty()
+                val bottomScrimHeight by animateDpAsState(
+                    targetValue = if (showInfoPanel) 380.dp else 210.dp,
+                    animationSpec = tween(220),
+                    label = "hudBottomScrimHeight",
+                )
+                val topRowAlpha by animateFloatAsState(
+                    targetValue = if (scrubTargetMs != null) 0f else 1f,
+                    animationSpec = tween(150),
+                    label = "hudTopRowAlpha",
+                )
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Subtle cinema edge scrims so HUD text stays legible over bright frames
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(90.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to Color.Black.copy(alpha = 0.60f),
+                                        1.0f to Color.Transparent,
+                                    )
+                                ),
                         )
-                        .padding(horizontal = 48.dp, vertical = 32.dp),
-                ) {
-                    // Bottom HUD container
+                        Spacer(modifier = Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(bottomScrimHeight)
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to Color.Transparent,
+                                        1.0f to Color.Black.copy(alpha = if (showInfoPanel) 0.92f else 0.84f),
+                                    )
+                                ),
+                        )
+                    }
+
+                    // Bottom HUD container (Title + Actions → Scrubber + Timecode → Swipe-Down Info Panel)
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                            .fillMaxWidth()
+                            .padding(
+                                start = 40.dp,
+                                end = 40.dp,
+                                bottom = if (showInfoPanel) 18.dp else 28.dp,
+                            ),
                     ) {
-                        // Title + Format Pills + Action Buttons
+                        // Title (left) + Apple-matched action buttons (right), above the scrubber.
+                        // Fades out while scrubbing so the Trickplay preview floats cleanly into this space.
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp)
+                                .alpha(topRowAlpha),
                             verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                val titleText = detail?.let { d ->
-                                    if (d.kind == "episode" && !d.seriesTitle.isNullOrBlank()) {
-                                        "${d.seriesTitle} · ${LuneFormat.episodeSubtitle(d.toSummary())}"
-                                    } else {
-                                        d.title
-                                    }
-                                } ?: ""
+                                val d = detail
+                                if (d != null && d.kind == "episode" && !d.seriesTitle.isNullOrBlank()) {
+                                    val code = LuneFormat.episodeCode(d.seasonNumber, d.episodeNumber, d.absoluteEpisodeNumber)
+                                    val eyebrow = listOfNotNull(code, d.seriesTitle).joinToString(" · ").uppercase()
+                                    Text(
+                                        text = eyebrow,
+                                        color = colors.accent.copy(alpha = 0.70f),
+                                        style = LuneFont.pill.copy(letterSpacing = 1.0.sp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 Text(
-                                    text = titleText,
-                                    color = colors.accent,
-                                    style = LuneFont.sectionTitle,
+                                    text = d?.title.orEmpty(),
+                                    color = colors.ink,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = (-0.3).sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    LuneFormat.formatResolution(detail?.videoWidth, detail?.videoHeight)?.let {
-                                        LunePillBadge(it, onArtwork = true)
-                                    }
-                                    LuneFormat.formatHdr(detail?.videoHdr)?.let {
-                                        LunePillBadge(it, onArtwork = true)
-                                    }
-                                    LuneFormat.formatChannels(detail?.audioChannels)?.let {
-                                        LunePillBadge(it, onArtwork = true)
+                                // Format badges (4K, HDR, 5.1, CC), shown only while the scrubber is focused.
+                                AnimatedVisibility(
+                                    visible = scrubberFocused && scrubTargetMs == null && formatPills.isNotEmpty(),
+                                    enter = fadeIn(tween(180)),
+                                    exit = fadeOut(tween(150)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(top = 3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        formatPills.forEach { PlayerFormatPill(it) }
                                     }
                                 }
                             }
 
-                            // Transport & Track Actions
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                LuneGlassButton(
-                                    text = "-10s",
-                                    icon = Icons.Filled.FastRewind,
-                                    onClick = {
-                                        userSeek(exoPlayer.currentPosition - 10_000L)
-                                        revealHud()
-                                    },
-                                )
-                                LunePrimaryButton(
-                                    text = if (isPlaying) "Pause" else "Play",
-                                    icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    onClick = {
-                                        togglePlayPause()
-                                        revealHud()
-                                    },
-                                )
-                                LuneGlassButton(
-                                    text = "+10s",
-                                    icon = Icons.Filled.FastForward,
-                                    onClick = {
-                                        userSeek(exoPlayer.currentPosition + 10_000L)
-                                        revealHud()
-                                    },
-                                )
-
-                                // Audio picker
-                                val audioTracks = plan?.audioTracks.orEmpty()
-                                if (audioTracks.size > 1) {
+                            // Transport actions (matching lune-apple: Skip, Together, Audio, Subtitles, Quality)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (activeSeg != null) {
+                                    val label = skipState.countdownRemaining?.let { activeSeg.countdownLabel(it) }
+                                        ?: activeSeg.skipLabel
                                     LuneGlassButton(
-                                        text = "Audio",
-                                        icon = Icons.Filled.GraphicEq,
-                                        onClick = {
-                                            val curIdx = audioTracks.indexOfFirst { it.index == (selectedAudioIdx ?: plan?.selectedAudioIndex) }
-                                            val next = audioTracks[(curIdx + 1) % audioTracks.size]
-                                            selectedAudioIdx = next.index
-                                            reloadNonce++
-                                            revealHud()
-                                        },
+                                        text = label,
+                                        icon = Icons.Filled.SkipNext,
+                                        onClick = { performSkipSegment(activeSeg) },
                                     )
                                 }
 
-                                // Subtitle picker
-                                val subs = plan?.subtitles.orEmpty()
-                                if (subs.isNotEmpty()) {
-                                    LuneGlassButton(
-                                        text = if (selectedSubtitleId == PlaybackLaunchRequest.SUBTITLES_OFF_ID) "Subs: Off" else "Subtitles",
-                                        icon = Icons.Filled.ClosedCaption,
-                                        onClick = {
-                                            val options = listOf(PlaybackLaunchRequest.SUBTITLES_OFF_ID) + subs.map { it.index.toString() }
-                                            val cur = selectedSubtitleId ?: plan?.selectedSubtitleIndex?.toString()
-                                                ?: PlaybackLaunchRequest.SUBTITLES_OFF_ID
-                                            val next = options[(options.indexOf(cur) + 1) % options.size]
-                                            selectedSubtitleId = next
-                                            if (next == PlaybackLaunchRequest.SUBTITLES_OFF_ID) {
-                                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                                    .buildUpon()
-                                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                                    .build()
-                                            } else {
-                                                val textGroup = exoPlayer.currentTracks.groups.firstOrNull { g ->
-                                                    g.type == C.TRACK_TYPE_TEXT && (0 until g.length).any { i ->
-                                                        g.getTrackFormat(i).id == next
-                                                    }
-                                                }
-                                                val builder = exoPlayer.trackSelectionParameters
-                                                    .buildUpon()
-                                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                                if (textGroup != null) {
-                                                    val idx = (0 until textGroup.length).firstOrNull { i ->
-                                                        textGroup.getTrackFormat(i).id == next
-                                                    } ?: 0
-                                                    builder.setOverrideForType(TrackSelectionOverride(textGroup.mediaTrackGroup, idx))
-                                                }
-                                                exoPlayer.trackSelectionParameters = builder.build()
-                                            }
-                                            revealHud()
-                                        },
-                                    )
-                                }
-
-                                // Quality picker
-                                LuneGlassButton(
-                                    text = QUALITY_PRESETS.firstOrNull { it.first == selectedBitrate }?.second ?: "Original",
-                                    icon = Icons.Filled.HighQuality,
-                                    onClick = {
-                                        val idx = QUALITY_PRESETS.indexOfFirst { it.first == selectedBitrate }.coerceAtLeast(0)
-                                        selectedBitrate = QUALITY_PRESETS[(idx + 1) % QUALITY_PRESETS.size].first
-                                        reloadNonce++
-                                        revealHud()
-                                    },
-                                )
-
-                                // Watch Together room panel
                                 if (activeTogether != null) {
                                     LuneGlassButton(
                                         text = "Together · ${togetherRoom?.members?.size ?: 1}",
@@ -844,30 +927,66 @@ fun LunePlayerScreen(
                                     )
                                 }
 
-                                // Info / Chapters / Media Info drawer toggle
-                                LuneGlassButton(
-                                    text = "Info",
-                                    icon = Icons.Filled.Info,
-                                    active = activeDrawerTab != null,
+                                val audioTracks = plan?.audioTracks.orEmpty()
+                                if (audioTracks.isNotEmpty()) {
+                                    LuneIconButton(
+                                        icon = Icons.Filled.GraphicEq,
+                                        contentDescription = "Audio",
+                                        active = activeMenu == PlayerMenuSheet.AUDIO,
+                                        onClick = {
+                                            activeMenu = PlayerMenuSheet.AUDIO
+                                            revealHud()
+                                        },
+                                    )
+                                }
+
+                                val subs = plan?.subtitles.orEmpty()
+                                if (subs.isNotEmpty()) {
+                                    LuneIconButton(
+                                        icon = Icons.Filled.ClosedCaption,
+                                        contentDescription = "Subtitles",
+                                        active = activeMenu == PlayerMenuSheet.SUBTITLES || activeMenu == PlayerMenuSheet.SUBTITLE_STYLE,
+                                        onClick = {
+                                            activeMenu = PlayerMenuSheet.SUBTITLES
+                                            revealHud()
+                                        },
+                                    )
+                                }
+
+                                LuneIconButton(
+                                    icon = Icons.Filled.Tune,
+                                    contentDescription = "Quality",
+                                    active = activeMenu == PlayerMenuSheet.QUALITY,
                                     onClick = {
-                                        activeDrawerTab = if (activeDrawerTab == null) PlayerDrawerTab.INFO else null
+                                        activeMenu = PlayerMenuSheet.QUALITY
                                         revealHud()
                                     },
                                 )
                             }
                         }
 
-                        // Scrubber bar: focusable, so left/right on it scrubs (with a trickplay preview)
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Focusable scrubber: Select toggles play/pause (or commits scrub), Left/Right
+                        // scrubs with trickplay preview, Down opens the Info/Chapters/Media Info panel.
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             val shownMs = scrubTargetMs ?: positionMs
                             val frac = if (durationMs > 0) (shownMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
                             val playedFrac = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                            val bufferedFrac = if (durationMs > 0) (bufferedPositionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                            val isScrubbing = scrubTargetMs != null
+                            val barHeight by animateDpAsState(
+                                targetValue = if (scrubberFocused || isScrubbing) 6.dp else 4.dp,
+                                animationSpec = tween(150),
+                                label = "scrubberHeight",
+                            )
+                            val showChapterTicks = (prefs?.showChapterMarkers ?: true) && durationMs > 0L
+
                             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                                 val barWidth = maxWidth
                                 val target = scrubTargetMs
                                 if (target != null) {
                                     val previewWidth = TRICKPLAY_THUMB_WIDTH
-                                    val x = (barWidth * frac - previewWidth / 2).coerceIn(0.dp, (barWidth - previewWidth).coerceAtLeast(0.dp))
+                                    val x = (barWidth * frac - previewWidth / 2)
+                                        .coerceIn(0.dp, (barWidth - previewWidth).coerceAtLeast(0.dp))
                                     TrickplayScrubPreview(
                                         store = trickplay,
                                         targetMs = target,
@@ -876,85 +995,150 @@ fun LunePlayerScreen(
                                             .width(previewWidth)
                                             .offset(x = x)
                                             .align(Alignment.BottomStart)
-                                            .padding(bottom = 18.dp),
+                                            .padding(bottom = 14.dp),
                                     )
                                 }
                             }
-                            Box(
+
+                            BoxWithConstraints(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(14.dp)
+                                    .height(16.dp)
+                                    .focusRequester(scrubberFocusRequester)
                                     .onFocusChanged { scrubberFocused = it.isFocused }
                                     .focusable(),
                                 contentAlignment = Alignment.CenterStart,
                             ) {
-                                val barHeight = if (scrubberFocused || scrubTargetMs != null) 8.dp else 6.dp
+                                val trackWidth = maxWidth
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(barHeight)
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(Color.White.copy(alpha = 0.25f)),
+                                        .background(Color.White.copy(alpha = if (scrubberFocused || isScrubbing) 0.26f else 0.18f)),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(playedFrac)
-                                            .height(barHeight)
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(Color.White.copy(alpha = if (scrubTargetMs != null) 0.55f else 1f)),
-                                    )
-                                    if (scrubTargetMs != null) {
+                                    if (bufferedFrac > 0f) {
                                         Box(
                                             modifier = Modifier
-                                                .fillMaxWidth(frac)
+                                                .fillMaxWidth(bufferedFrac)
                                                 .height(barHeight)
                                                 .clip(RoundedCornerShape(999.dp))
-                                                .background(colors.accent.copy(alpha = 0.85f)),
+                                                .background(Color.White.copy(alpha = 0.32f)),
                                         )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(frac)
+                                            .height(barHeight)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(colors.accent),
+                                    )
+                                }
+
+                                // Chapter ticks on the scrubber track
+                                if (showChapterTicks && resolvedChapters.isNotEmpty()) {
+                                    resolvedChapters.forEach { ch ->
+                                        val chFrac = (ch.startMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                                        if (chFrac > 0.01f && chFrac < 0.99f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .offset(x = trackWidth * chFrac)
+                                                    .width(2.dp)
+                                                    .height(barHeight + 1.dp)
+                                                    .background(Color.Black.copy(alpha = 0.65f)),
+                                            )
+                                        }
                                     }
                                 }
-                                if (scrubberFocused || scrubTargetMs != null) {
-                                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .offset(x = (maxWidth * frac - 7.dp).coerceAtLeast(0.dp))
-                                                .size(14.dp)
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(Color.White),
-                                        )
-                                    }
+
+                                // Origin marker while scrubbing (shows where Back returns)
+                                if (isScrubbing) {
+                                    Box(
+                                        modifier = Modifier
+                                            .offset(x = (trackWidth * playedFrac - 1.5.dp).coerceIn(0.dp, (trackWidth - 3.dp).coerceAtLeast(0.dp)))
+                                            .width(2.5.dp)
+                                            .height(barHeight + 6.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(colors.ink.copy(alpha = 0.75f)),
+                                    )
+                                }
+
+                                // Focused playhead dot
+                                if (scrubberFocused || isScrubbing) {
+                                    Box(
+                                        modifier = Modifier
+                                            .offset(x = (trackWidth * frac - 6.dp).coerceIn(0.dp, (trackWidth - 12.dp).coerceAtLeast(0.dp)))
+                                            .size(12.dp)
+                                            .shadow(4.dp, CircleShape)
+                                            .clip(CircleShape)
+                                            .background(colors.ink),
+                                    )
                                 }
                             }
+
+                            // Elapsed timecode (with pause indicator when paused) and remaining timecode
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (!isPlaying) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Pause,
+                                            contentDescription = "Paused",
+                                            tint = colors.ink,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = LuneFormat.formatTimecode(shownMs),
+                                        color = colors.ink,
+                                        style = LuneFont.cardSubtitle.copy(fontWeight = FontWeight.Medium),
+                                    )
+                                }
                                 Text(
-                                    text = LuneFormat.formatTimecode(positionMs),
-                                    color = colors.accent.copy(alpha = 0.85f),
-                                    style = LuneFont.cardSubtitle,
-                                )
-                                Text(
-                                    text = "-${LuneFormat.formatTimecode((durationMs - positionMs).coerceAtLeast(0L))}",
-                                    color = colors.accent.copy(alpha = 0.70f),
-                                    style = LuneFont.cardSubtitle,
+                                    text = "-${LuneFormat.formatTimecode((durationMs - shownMs).coerceAtLeast(0L))}",
+                                    color = colors.inkSecondary,
+                                    style = LuneFont.cardSubtitle.copy(fontWeight = FontWeight.Medium),
                                 )
                             }
                         }
 
-                        // ── Uniform-Height Info / Chapters / Media Info Drawer ──
-                        if (activeDrawerTab != null) {
-                            PlayerInfoDrawer(
-                                activeTab = activeDrawerTab!!,
-                                onSelectTab = { activeDrawerTab = it },
-                                detail = detail,
-                                plan = plan,
-                                onSeekChapter = { startMs ->
-                                    userSeek(startMs)
-                                    activeDrawerTab = null
-                                    revealHud()
-                                },
-                            )
+                        // ── Frameless Swipe-Down Info / Chapters / Media Info Panel ──
+                        AnimatedVisibility(
+                            visible = showInfoPanel,
+                            enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 3 },
+                            exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 3 },
+                        ) {
+                            activeDrawerTab?.let { tab ->
+                                PlayerInfoPanel(
+                                    availableTabs = availableInfoTabs,
+                                    activeTab = tab,
+                                    onSelectTab = {
+                                        activeDrawerTab = it
+                                        hudInteractionNonce++
+                                    },
+                                    onCloseToScrubber = {
+                                        activeDrawerTab = null
+                                        revealHud()
+                                    },
+                                    firstTabFocusRequester = infoTabFocusRequester,
+                                    detail = detail,
+                                    plan = plan,
+                                    chapters = resolvedChapters,
+                                    selectedAudioIdx = effectiveAudioIdx,
+                                    selectedSubtitleId = effectiveSubtitleId,
+                                    onSeekChapter = { startMs ->
+                                        userSeek(startMs)
+                                        activeDrawerTab = null
+                                        revealHud()
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -1077,114 +1261,70 @@ fun LunePlayerScreen(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun PlayerInfoDrawer(
-    activeTab: PlayerDrawerTab,
-    onSelectTab: (PlayerDrawerTab) -> Unit,
-    detail: MediaItemDetailDTO?,
-    plan: PlaybackPlan?,
-    onSeekChapter: (Long) -> Unit,
-) {
-    val colors = LuneThemeTokens.colors
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(210.dp) // Uniform height across Info / Chapters / Media Info tabs
-            .clip(RoundedCornerShape(LuneRadius.lg))
-            .background(colors.surface.copy(alpha = 0.92f))
-            .border(1.dp, colors.hairline, RoundedCornerShape(LuneRadius.lg))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PlayerDrawerTab.entries.forEach { tab ->
-                LuneGlassButton(
-                    text = tab.label,
-                    active = tab == activeTab,
-                    onClick = { onSelectTab(tab) },
-                )
-            }
-        }
-
-        when (activeTab) {
-            PlayerDrawerTab.INFO -> {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    LuneArtworkImage(
-                        pathOrUrl = detail?.posterUrl,
-                        contentDescription = detail?.title,
-                        modifier = Modifier
-                            .width(84.dp)
-                            .height(126.dp)
-                            .clip(RoundedCornerShape(LuneRadius.sm)),
+            // ── Native Android TV Picker Sheets (Audio, Subtitles, Subtitle Style, Quality) ──
+            when (activeMenu) {
+                PlayerMenuSheet.AUDIO -> {
+                    PlayerAudioPickerDialog(
+                        tracks = plan?.audioTracks.orEmpty(),
+                        selectedIndex = effectiveAudioIdx,
+                        onPick = { idx ->
+                            if (idx != effectiveAudioIdx) {
+                                selectedAudioIdx = idx
+                                reloadNonce++
+                            }
+                            revealHud()
+                        },
+                        onDismiss = {
+                            activeMenu = null
+                            revealHud()
+                        },
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(detail?.title ?: "", color = colors.inkStrong, style = LuneFont.cardTitle)
-                        Text(
-                            text = detail?.overview ?: "No synopsis available.",
-                            color = colors.inkSecondary,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
-            }
-            PlayerDrawerTab.CHAPTERS -> {
-                val chapters = plan?.chapters.orEmpty()
-                if (chapters.isEmpty()) {
-                    Text("No chapters in this file.", color = colors.inkSecondary, style = LuneFont.body)
-                } else {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(end = 16.dp),
-                    ) {
-                        items(chapters, key = { it.index }) { ch ->
-                            LuneBackdropCard(
-                                title = ch.title?.takeIf { it.isNotBlank() } ?: "Chapter ${ch.index + 1}",
-                                subtitle = LuneFormat.formatTimecode(ch.startMs),
-                                imageUrl = ch.thumbnailUrl ?: detail?.backdropUrl,
-                                width = 164.dp,
-                                onClick = { onSeekChapter(ch.startMs) },
-                            )
-                        }
-                    }
+                PlayerMenuSheet.SUBTITLES -> {
+                    PlayerSubtitlePickerDialog(
+                        subtitles = plan?.subtitles.orEmpty(),
+                        selectedSubtitleId = effectiveSubtitleId,
+                        subtitleStyle = subtitleStyle,
+                        onPickOff = { applySubtitleSelection(PlaybackLaunchRequest.SUBTITLES_OFF_ID) },
+                        onPickTrack = { sub -> applySubtitleSelection(sub.index.toString()) },
+                        onOpenStyle = {
+                            activeMenu = PlayerMenuSheet.SUBTITLE_STYLE
+                            hudInteractionNonce++
+                        },
+                        onDismiss = {
+                            activeMenu = null
+                            revealHud()
+                        },
+                    )
                 }
-            }
-            PlayerDrawerTab.MEDIA_INFO -> {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    plan?.let { p ->
-                        Text(
-                            text = "Playback: ${p.modeLabel}",
-                            color = if (p.mode == "direct") colors.healthy else colors.telemetry,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        if (p.mode != "direct") {
-                            val videoState = if (p.videoCopy) "Original (remuxed)" else "Transcoded"
-                            val audioState = if (p.audioCopy) "Original (remuxed)" else "Transcoded"
-                            Text("Video: $videoState · Audio: $audioState", color = colors.inkSecondary, fontSize = 13.sp)
-                        }
-                        p.hwAccel?.takeIf { it.isNotBlank() }?.let {
-                            Text("Hardware: $it", color = colors.telemetry, fontSize = 13.sp)
-                        }
-                    }
-                    detail?.let { d ->
-                        val specs = listOfNotNull(
-                            d.container?.uppercase(),
-                            LuneFormat.formatResolution(d.videoWidth, d.videoHeight),
-                            d.videoCodec?.uppercase(),
-                            LuneFormat.formatHdr(d.videoHdr),
-                            d.audioCodec?.uppercase(),
-                            LuneFormat.formatBitrate(d.bitrate).takeIf { it.isNotEmpty() },
-                        ).joinToString(" · ")
-                        Text(specs, color = colors.ink, style = LuneFont.cardSubtitle)
-                    }
+                PlayerMenuSheet.SUBTITLE_STYLE -> {
+                    PlayerSubtitleStyleDialog(
+                        style = subtitleStyle,
+                        onChangeStyle = ::updateSubtitleStyle,
+                        onDismiss = {
+                            activeMenu = PlayerMenuSheet.SUBTITLES
+                            revealHud()
+                        },
+                    )
                 }
+                PlayerMenuSheet.QUALITY -> {
+                    PlayerQualityPickerDialog(
+                        selectedBitrate = selectedBitrate,
+                        plan = plan,
+                        onPick = { bitrate ->
+                            if (bitrate != selectedBitrate) {
+                                selectedBitrate = bitrate
+                                reloadNonce++
+                            }
+                            revealHud()
+                        },
+                        onDismiss = {
+                            activeMenu = null
+                            revealHud()
+                        },
+                    )
+                }
+                null -> Unit
             }
         }
     }
