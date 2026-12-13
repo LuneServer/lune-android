@@ -9,7 +9,11 @@ A native Android TV client for your [Lune](https://github.com/LuneServer/lune) m
 - **Synced preferences & subtitles:** Synced subtitle style (size, colour, background, outline), Anime Subbed/Dubbed mode, default audio/subtitle languages, and opt-in poster badges.
 - **Skip segments & Up Next:** Skip Intro, Recap, Credits, and Preview with per-segment auto-skip (Off, 5s countdown, Instant) and automatic Up Next credits takeover.
 - **Easy sign-in:** RFC 8628 QR code device pairing or username/password with TOTP 2FA, stored securely with `EncryptedSharedPreferences`.
-- **Full Lune experience:** Focus-driven Home hero, Continue Watching / Next Up, Movies / TV Shows / Anime libraries with infinite scroll & filters, Search & Genre Discovery, Cast pages, My List, Media Requests, and Settings.
+- **Full Lune experience:** Focus-driven Home hero, Continue Watching / Next Up, Recently Added, Movies / TV Shows / Anime libraries with infinite scroll & filters, Collections, Search & Genre Discovery, Cast pages, My List, Media Requests (Discover filters, search, request status), and Settings.
+- **Watch Together:** Create or join a room from a title's page, invite people by username or saved groups, and watch in sync with a shared lobby, host controls, and rejoin after a restart.
+- **Profiles & notifications:** "Who's Watching?" profile switching with PIN / owner password, avatar picker, and an in-app notifications inbox that refreshes live.
+- **Ratings:** IMDb, Rotten Tomatoes, Metacritic and TMDB ratings on detail pages and poster badges, following your chosen rating sources.
+- **Scrub previews & home screen:** Trickplay thumbnails while scrubbing, and Continue Watching / Next Up in the Android TV home screen's Watch Next row.
 
 ## Requirements
 
@@ -20,7 +24,7 @@ A native Android TV client for your [Lune](https://github.com/LuneServer/lune) m
 ## Building
 
 ```bash
-./gradlew :core:network:testDebugUnitTest
+./gradlew :core:network:testDebugUnitTest :app:tv:testDebugUnitTest
 ./gradlew :app:tv:assembleDebug
 ```
 

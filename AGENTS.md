@@ -25,7 +25,7 @@ This document describes the architecture, conventions, design invariants, and bu
 ## 2. Technology Stack & Tooling
 
 - **Language & Concurrency:** Kotlin 2.1, Coroutines + `StateFlow`, `kotlinx.serialization`
-- **UI Framework:** Jetpack Compose for TV (`androidx.tv:tv-material`, `androidx.tv:tv-foundation`), Coil 3 (`coil-compose` + `coil-network-okhttp`), ZXing core for RFC 8628 pairing QR codes
+- **UI Framework:** Jetpack Compose for TV (`androidx.tv:tv-material`, `androidx.tv:tv-foundation`), Coil 3 (`coil-compose` + `coil-network-okhttp`), ZXing core for RFC 8628 pairing QR codes, `androidx.tvprovider` for the home-screen Watch Next row
 - **Video Playback:** Unified **Media3 ExoPlayer** (`androidx.media3`) with **Jellyfin's `media3-ffmpeg-decoder`** (`EXTENSION_RENDERER_MODE_ON`) for MKV/WebM/TS/MP4 Direct Play, DTS/TrueHD/AC-3/E-AC-3/FLAC audio decoding, HDR10/HDR10+/Dolby Vision device capability probing (`AndroidTvCapabilities`), ASS/WebVTT/SRT subtitle rendering with synced `SubtitleStyle`, `SkipSegmentTracker` auto-skip, `UpNextTiming` credits takeover, and a custom cinema-dark TV HUD (`LunePlayerScreen`).
 - **Build System:** Multi-module Gradle 8.11.1 + Version Catalog (`gradle/libs.versions.toml`), AGP 8.7.3, `minSdk 26`, `compileSdk 35`, `targetSdk 35`, application ID `dev.luneserver.lune.tv`.
 
@@ -45,6 +45,15 @@ lune-android/
 │   └── ui/                             # Shared Compose design system, LuneTheme/LuneColors/LuneFont, LuneHorizonMark, LunePosterCard, LuneBackdropCard, LuneHeroScrim, LuneArtworkImage
 └── app/
     └── tv/                             # Android TV application (MainActivity, AppRouter, SignedInShell, Onboarding, Home, Libraries, Detail, Search, My List, Requests, Settings, Media3 Player)
+        └── src/main/kotlin/dev/luneserver/lune/tv/
+            ├── common/                 # LuneForm (SettingsGroup, SettingRow, FormActionRow, LuneAlert, LunePickerDialog), TvInputField
+            ├── collections/            # Collections grid + Collection detail
+            ├── notifications/          # NotificationsStore (inbox state) + NotificationsScreen
+            ├── profiles/               # "Who's Watching?" switcher (PIN / owner password), avatar picker, create profile, ProfileIcon assets
+            ├── requests/               # RequestsBrowseModel (Discover tabs, filters, paging) + RequestsScreen (request / cancel / search sheets)
+            ├── together/               # Watch Together: session, coordinator, settings screens (join, people & groups), player overlays
+            ├── player/                 # LunePlayerScreen, ExoTogetherSync (room sync), TrickplayPreview (scrub thumbnails)
+            └── watchnext/              # WatchNextSync + WatchNextArtworkProvider (Android counterpart of the tvOS Top Shelf)
 ```
 
 ---
@@ -57,6 +66,13 @@ Follow `../lune-brand/BRAND.md` and `../lune-apple/AGENTS.md`:
 - **Monochrome Chrome, Artwork-First Color:** Primary CTAs use Pure White (`#FFFFFF`) with Obsidian (`#09090B`) ink. Focused glass pills flip to a bright white platter with Obsidian ink. Lunar Blue (`#64D2FF` dark / `#0071E3` light) is reserved strictly for restrained telemetry (`DUAL` audio, pairing code, hardware/remux telemetry in Media Info). Favorite active state uses `danger` (`#FF6961`).
 - **Poster Badges Opt-In Only:** Default to no poster overlay badges, honoring `UserPreferences.poster_badges`.
 - **Navigation & Content Refresh:** `AppRouter.navigate` pops back to an existing destination instead of pushing duplicates. Every data screen observes `libraryRefreshEpoch`, which bumps after playback, after mutations, on tab re-selection (>30s), and on `ON_RESUME` (>5s).
+- **tvOS Parity Is the Baseline:** `lune-apple` (tvOS) is the reference for features and wording. Canvas sizes are roughly half of tvOS points (960×540 dp vs 1920×1080 pt).
+- **Ratings:** Use `ratingBadges(...)` / `LuneRatingBadgesRow` / `PosterRatingChip` with `LocalActiveRatingSources` (provided by `SignedInShell`); never draw a raw ★ value. TMDB needs ≥50 votes (≥10 for episodes).
+- **Account Changes:** `AuthSession.willEndServerSession` runs before sign-out, server switch (`signOutAndSwitchServer`) and profile switch; `AppContainer` uses it to leave Watch Together, clear the notifications inbox, and clear Watch Next. Add any new per-account state there.
+- **Live Refresh:** `SignedInShell` holds one `/api/v1/events` SSE stream while resumed: `together.invites` refreshes invites, `user.notifications` refreshes the inbox, anything else calls `router.refreshIfStale(2000)` when not playing.
+- **Watch Together:** Same-server rooms only. `WatchTogetherCoordinator` (app-scoped, in `AppContainer`) owns membership; `LunePlayerScreen` binds an `ExoTogetherSync` (200 ms tick, rate nudges, seek debounce) and shows the lobby (Start votes, host Start Now), the status pill, and the room panel. In a room, play/pause, seeks, skips and next episode go through the room (host-only rooms refuse member control); leaving the player leaves the room.
+- **Scrubbing & Trickplay:** D-pad left/right with the HUD hidden (or on the focused timeline) moves a scrub target with accelerating steps and a trickplay thumbnail (`TrickplayPreviewStore`, ≤3 decoded sheets); the seek lands on Select or after 900 ms of quiet, Back cancels.
+- **Watch Next & Deep Links:** Home (and the shell, off Home) syncs Continue Watching / Next Up into the launcher's Watch Next row (`WatchNextSync`, ≤12 per section, artwork pre-fetched with the user's token and served by the read-only `WatchNextArtworkProvider`). Programs open `lune://play?id=` (resume); `lune://item?id=` opens the detail page. `MainActivity` is `singleTask` and forwards both to `AppContainer.pendingDeepLink`.
 - **Origin-Scoped Auth & Signed Streaming:** `LuneClient` strips `Authorization` on cross-origin redirects and coalesces rotating refresh-token calls under a `Mutex`. Media playback streams signed `/stream/*` URLs without Bearer headers.
 
 ---
@@ -67,8 +83,11 @@ Follow `../lune-brand/BRAND.md` and `../lune-apple/AGENTS.md`:
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 
-# Run core:network unit tests
-./gradlew :core:network:testDebugUnitTest
+# Run unit tests
+./gradlew :core:network:testDebugUnitTest :app:tv:testDebugUnitTest
+
+# Lint (must pass; tvprovider's RestrictedApi false positive is suppressed on WatchNextSync)
+./gradlew :app:tv:lintDebug
 
 # Build Android TV debug APK
 ./gradlew :app:tv:assembleDebug
