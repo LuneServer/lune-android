@@ -42,6 +42,28 @@ import dev.luneserver.lune.core.ui.tokens.LuneRadius
 import dev.luneserver.lune.core.ui.tokens.LuneSpacing
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 import dev.luneserver.lune.tv.AppContainer
+import dev.luneserver.lune.tv.common.SettingRow
+import dev.luneserver.lune.tv.common.SettingsGroup
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.luneserver.lune.core.network.models.RatingSource
+import dev.luneserver.lune.core.network.models.TogetherInvitePolicy
+import dev.luneserver.lune.tv.BuildConfig
+import dev.luneserver.lune.tv.common.AlertAction
+import dev.luneserver.lune.tv.common.FormActionRow
+import dev.luneserver.lune.tv.common.LuneAlert
+import dev.luneserver.lune.tv.navigation.AppRouter
+import dev.luneserver.lune.tv.profiles.AvatarPickerPanel
+import dev.luneserver.lune.tv.profiles.ProfileAvatar
+import dev.luneserver.lune.tv.profiles.ProfileIcon
+import dev.luneserver.lune.tv.together.WatchTogetherCoordinator
+import dev.luneserver.lune.tv.together.WatchTogetherJoinScreen
+import dev.luneserver.lune.tv.together.WatchTogetherPeopleScreen
+import dev.luneserver.lune.tv.together.WatchTogetherSession
 import kotlinx.coroutines.launch
 
 // Exact ISO 639-1 language codes & labels matching `lune`, `lune-web`, and `lune-apple` (`PreferenceLanguage`).
@@ -80,7 +102,10 @@ private fun subtitleLanguageLabel(code: String?): String {
 fun SettingsScreen(
     container: AppContainer,
     authSession: AuthSession,
+    router: AppRouter,
     focusTrigger: Int = 0,
+    onOpenProfiles: () -> Unit = {},
+    onJoinedTogether: (WatchTogetherSession) -> Unit = {},
 ) {
     val colors = LuneThemeTokens.colors
     val scope = rememberCoroutineScope()
@@ -90,13 +115,66 @@ fun SettingsScreen(
     val prefs = authenticated?.user?.preferences ?: UserPreferences()
     val subStyle = prefs.effectiveSubtitleStyle
     val firstControlFocus = remember { FocusRequester() }
+    var subScreen by remember { mutableStateOf<SettingsSubScreen?>(null) }
+    var showAbout by remember { mutableStateOf(false) }
+    var showPolicyPicker by remember { mutableStateOf(false) }
+    var invitePolicy by remember { mutableStateOf<TogetherInvitePolicy?>(null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    val watchTogetherEnabled = authSession.watchTogetherEnabled
 
-    LaunchedEffect(focusTrigger) {
-        runCatching { firstControlFocus.requestFocus() }
+    LaunchedEffect(focusTrigger, subScreen) {
+        if (subScreen == null) runCatching { firstControlFocus.requestFocus() }
+    }
+
+    LaunchedEffect(watchTogetherEnabled, authenticated?.user?.id) {
+        if (watchTogetherEnabled) {
+            invitePolicy = runCatching { authSession.client.togetherPeople().invitePolicy }.getOrNull() ?: TogetherInvitePolicy.EVERYONE
+        }
     }
 
     fun updatePrefs(transform: (UserPreferences) -> UserPreferences) {
-        scope.launch { runCatching { authSession.updatePreferences(transform) } }
+        scope.launch {
+            try {
+                authSession.updatePreferences(transform)
+                errorMessage = null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorMessage = e.message ?: "Couldn't save settings."
+            }
+        }
+    }
+
+    when (subScreen) {
+        SettingsSubScreen.JoinTogether -> {
+            WatchTogetherJoinScreen(
+                together = container.together,
+                onJoined = { membership ->
+                    subScreen = null
+                    onJoinedTogether(membership)
+                },
+                onCancel = { subScreen = null },
+            )
+            return
+        }
+        SettingsSubScreen.TogetherPeople -> {
+            WatchTogetherPeopleScreen(client = authSession.client, onDone = { subScreen = null })
+            return
+        }
+        SettingsSubScreen.AvatarPicker -> {
+            Box(modifier = Modifier.fillMaxSize().background(colors.canvas)) {
+                AvatarPickerPanel(
+                    current = authenticated?.user?.avatarIcon,
+                    onPick = { icon ->
+                        authSession.updateAvatarIcon(icon.key)
+                        subScreen = null
+                    },
+                    onCancel = { subScreen = null },
+                )
+            }
+            return
+        }
+        null -> Unit
     }
 
     LazyColumn(
@@ -147,6 +225,27 @@ fun SettingsScreen(
                         },
                     )
                 }
+            }
+        }
+
+        if (errorMessage != null) {
+            item {
+                Text(errorMessage.orEmpty(), color = colors.danger, fontSize = 13.sp)
+            }
+        }
+
+        // ── Notifications ────────────────────────────────────────────────────
+        item {
+            SettingsGroup(
+                title = "Notifications",
+                footer = "Show Notifications in the sidebar for Watch Together invites, request updates, and alerts.",
+            ) {
+                SettingRow(
+                    label = "Show Notifications",
+                    subtitle = null,
+                    valueLabel = if (prefs.isNotificationsEnabled) "On" else "Off",
+                    onClick = { updatePrefs { it.copy(notificationsEnabled = !it.isNotificationsEnabled) } },
+                )
             }
         }
 
@@ -236,6 +335,38 @@ fun SettingsScreen(
             }
         }
 
+        // ── Ratings ──────────────────────────────────────────────────────────
+        item {
+            val available = authSession.availableRatingSources
+            val active = RatingSource.active(prefs.effectiveRatingSources, available)
+            val fallbackNoteSource = active.firstOrNull()?.takeIf { RatingSource.TMDB !in active }
+            SettingsGroup(
+                title = "Ratings",
+                footer = buildString {
+                    append("Choose which ratings appear on the Home banner and media pages.")
+                    if (fallbackNoteSource != null) {
+                        append("\n\nNew titles often have no score from your sources yet. Their TMDB score is shown instead once enough people have rated it (50 votes, or 10 for an episode), and your source takes over as soon as it has one. Filters and Top Rated use ${fallbackNoteSource.displayName} only.")
+                    }
+                },
+            ) {
+                available.forEach { source ->
+                    val enabled = source in prefs.effectiveRatingSources
+                    SettingRow(
+                        label = source.displayName,
+                        subtitle = source.exampleText,
+                        valueLabel = if (enabled) "On" else "Off",
+                        onClick = {
+                            updatePrefs { current ->
+                                val next = current.effectiveRatingSources.toMutableList()
+                                if (source in next) next.remove(source) else next.add(source)
+                                current.copy(ratingSources = next)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
         // ── Subtitle Style (synced with lune-web & lune-apple) ───────────────
         item {
             SettingsGroup(title = "Subtitle Style") {
@@ -314,9 +445,46 @@ fun SettingsScreen(
             }
         }
 
-        // ── Account & Server ─────────────────────────────────────────────────
+        // ── Watch Together ───────────────────────────────────────────────────
+        if (watchTogetherEnabled) {
+            item {
+                SettingsGroup(
+                    title = "Watch Together",
+                    footer = "Start a room from any movie or episode page. Profiles in your own household can invite you unless you choose Nobody.",
+                ) {
+                    val inviteCount = container.together.invites.collectAsState().value.size
+                    FormActionRow(
+                        title = "Join a Room",
+                        icon = Icons.Filled.Group,
+                        trailingText = if (inviteCount > 0) {
+                            if (inviteCount == 1) "1 Invite" else "$inviteCount Invites"
+                        } else {
+                            "Enter Code"
+                        },
+                        showChevron = true,
+                        onClick = { subScreen = SettingsSubScreen.JoinTogether },
+                    )
+                    FormActionRow(
+                        title = "Who Can Invite You",
+                        icon = Icons.Filled.PersonAdd,
+                        trailingText = (invitePolicy ?: TogetherInvitePolicy.EVERYONE).displayName,
+                        showChevron = true,
+                        onClick = { showPolicyPicker = true },
+                    )
+                    FormActionRow(
+                        title = "People & Groups",
+                        icon = Icons.Filled.Groups,
+                        trailingText = "Manage",
+                        showChevron = true,
+                        onClick = { subScreen = SettingsSubScreen.TogetherPeople },
+                    )
+                }
+            }
+        }
+
+        // ── Account ──────────────────────────────────────────────────────────
         item {
-            SettingsGroup(title = "Account & Server") {
+            SettingsGroup(title = "Account") {
                 if (authenticated != null) {
                     Text(
                         text = "${authenticated.user.displayName} (@${authenticated.user.username}) · ${authenticated.serverUrl}",
@@ -325,71 +493,81 @@ fun SettingsScreen(
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LuneGlassButton(
-                        text = "Sign Out",
-                        tintOverride = colors.danger,
-                        onClick = { scope.launch { authSession.signOut() } },
-                    )
-                    LuneGlassButton(
-                        text = "Switch Server",
-                        onClick = { authSession.switchServer() },
-                    )
+                FormActionRow(
+                    title = "Switch Profile",
+                    trailingText = authenticated?.user?.displayName,
+                    showChevron = true,
+                    leading = {
+                        ProfileAvatar(authenticated?.user?.avatarUrl, authenticated?.user?.avatarIcon, size = 22.dp)
+                    },
+                    onClick = onOpenProfiles,
+                )
+                FormActionRow(
+                    title = "Profile Avatar",
+                    trailingText = ProfileIcon.resolve(authenticated?.user?.avatarIcon).label,
+                    showChevron = true,
+                    leading = { ProfileAvatar(null, authenticated?.user?.avatarIcon, size = 22.dp) },
+                    onClick = { subScreen = SettingsSubScreen.AvatarPicker },
+                )
+                FormActionRow(
+                    title = "Switch Server",
+                    onClick = { scope.launch { authSession.signOutAndSwitchServer() } },
+                )
+                FormActionRow(
+                    title = "Sign Out",
+                    titleColor = colors.danger,
+                    onClick = { scope.launch { authSession.signOut() } },
+                )
+            }
+        }
+
+        // ── About ────────────────────────────────────────────────────────────
+        item {
+            SettingsGroup(title = "About") {
+                FormActionRow(
+                    title = "About Lune",
+                    trailingText = appVersionLabel(),
+                    onClick = { showAbout = true },
+                )
+            }
+        }
+    }
+
+    if (showPolicyPicker) {
+        LuneAlert(
+            title = "Who Can Invite You",
+            message = "Profiles in your own household can invite you unless you choose Nobody.",
+            onDismiss = { showPolicyPicker = false },
+            actions = TogetherInvitePolicy.entries.map { policy ->
+                AlertAction(policy.displayName, primary = policy == invitePolicy) {
+                    showPolicyPicker = false
+                    val previous = invitePolicy
+                    invitePolicy = policy
+                    scope.launch {
+                        try {
+                            authSession.client.setTogetherInvitePolicy(policy)
+                            errorMessage = null
+                        } catch (e: Exception) {
+                            invitePolicy = previous
+                            errorMessage = WatchTogetherCoordinator.message(e, "Couldn’t update Watch Together setting.")
+                        }
+                    }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsGroup(
-    title: String,
-    content: @Composable () -> Unit,
-) {
-    val colors = LuneThemeTokens.colors
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = title.uppercase(),
-            color = colors.inkSecondary,
-            style = LuneFont.pill,
-            modifier = Modifier.padding(start = 4.dp),
+            },
         )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(LuneRadius.lg))
-                .background(colors.surface)
-                .border(1.dp, colors.hairline, RoundedCornerShape(LuneRadius.lg))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            content()
-        }
+    }
+
+    if (showAbout) {
+        val tagline = authenticated?.systemInfo?.tagline?.takeIf { it.isNotBlank() } ?: "Your universe. Your media."
+        LuneAlert(
+            title = "Lune",
+            message = "$tagline\n${appVersionLabel()}\n\nThis product uses the TMDB API but is not endorsed or certified by TMDB.\n\nInformation courtesy of IMDb (https://www.imdb.com). Used with permission.",
+            onDismiss = { showAbout = false },
+            actions = listOf(AlertAction("Done", primary = true) { showAbout = false }),
+        )
     }
 }
 
-@Composable
-private fun SettingRow(
-    label: String,
-    subtitle: String?,
-    valueLabel: String,
-    onClick: () -> Unit,
-    buttonModifier: Modifier = Modifier,
-) {
-    val colors = LuneThemeTokens.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(text = label, color = colors.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            if (!subtitle.isNullOrBlank()) {
-                Text(text = subtitle, color = colors.inkMuted, fontSize = 12.sp)
-            }
-        }
-        LuneGlassButton(text = valueLabel, onClick = onClick, modifier = buttonModifier)
-    }
-}
+private enum class SettingsSubScreen { JoinTogether, TogetherPeople, AvatarPicker }
+
+private fun appVersionLabel(): String = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
