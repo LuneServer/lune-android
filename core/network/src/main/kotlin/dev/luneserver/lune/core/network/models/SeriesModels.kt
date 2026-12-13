@@ -11,6 +11,9 @@ data class SeriesSummaryDTO(
     @SerialName("original_title") val originalTitle: String? = null,
     val year: Int? = null,
     val rating: Double? = null,
+    /** TMDB vote count behind `rating`; null when unknown or from older servers. */
+    @SerialName("rating_votes") val ratingVotes: Int? = null,
+    @SerialName("external_ratings") val externalRatings: ExternalRatingsDTO? = null,
     @SerialName("content_rating") val contentRating: String? = null,
     val genres: List<String>? = null,
     val overview: String? = null,
@@ -56,6 +59,10 @@ data class SeriesDetailDTO(
     val overview: String? = null,
     val tagline: String? = null,
     val year: Int? = null,
+    val rating: Double? = null,
+    /** TMDB vote count behind `rating`; null when unknown or from older servers. */
+    @SerialName("rating_votes") val ratingVotes: Int? = null,
+    @SerialName("external_ratings") val externalRatings: ExternalRatingsDTO? = null,
     @SerialName("content_rating") val contentRating: String? = null,
     val genres: List<String> = emptyList(),
     val studios: List<String> = emptyList(),
@@ -128,3 +135,24 @@ data class SeriesBulkResponse(
 data class NextEpisodeResponse(
     @SerialName("next_item") val nextItem: MediaItemSummaryDTO? = null,
 )
+
+/** One Recently Added card (`GET /api/v1/libraries/{id}/recent`). */
+@Serializable
+data class RecentlyAddedEntryDTO(
+    /** `item` (a movie, other video, or a lone new episode) or `series` (2+ episodes within 24 h). */
+    val type: String = "item",
+    @SerialName("added_at") val addedAt: String = "",
+    val watched: Boolean = false,
+    val item: MediaItemSummaryDTO? = null,
+    val series: SeriesSummaryDTO? = null,
+    @SerialName("new_episode_count") val newEpisodeCount: Int = 0,
+    @SerialName("latest_episode") val latestEpisode: MediaItemSummaryDTO? = null,
+) {
+    val isSeries: Boolean get() = type == "series" && series != null
+
+    val id: String
+        get() = if (isSeries) "series:${series!!.stableId}" else "item:${item?.id.orEmpty()}"
+}
+
+@Serializable
+data class RecentlyAddedResponse(val items: List<RecentlyAddedEntryDTO> = emptyList())

@@ -65,6 +65,9 @@ data class MediaItemSummaryDTO(
     @SerialName("episode_number") val episodeNumber: Int? = null,
     @SerialName("absolute_episode_number") val absoluteEpisodeNumber: Int? = null,
     @SerialName("release_group") val releaseGroup: String? = null,
+    val edition: String? = null,
+    @SerialName("version_label") val versionLabel: String? = null,
+    @SerialName("version_count") val versionCount: Int? = null,
     val container: String? = null,
     @SerialName("duration_ms") val durationMs: Long = 0,
     @SerialName("video_codec") val videoCodec: String? = null,
@@ -79,9 +82,30 @@ data class MediaItemSummaryDTO(
     @SerialName("backdrop_url") val backdropUrl: String? = null,
     val overview: String? = null,
     val rating: Double? = null,
+    /** TMDB vote count behind `rating`; null when unknown or from older servers. */
+    @SerialName("rating_votes") val ratingVotes: Int? = null,
+    @SerialName("external_ratings") val externalRatings: ExternalRatingsDTO? = null,
     @SerialName("content_rating") val contentRating: String? = null,
     val genres: List<String>? = null,
     @SerialName("created_at") val createdAt: String = "",
+)
+
+/** One file version of a multi-version title (`versions` on item detail). */
+@Serializable
+data class MediaVersionDTO(
+    val id: String,
+    val edition: String? = null,
+    @SerialName("version_label") val versionLabel: String = "",
+    val container: String? = null,
+    @SerialName("video_codec") val videoCodec: String? = null,
+    @SerialName("video_width") val videoWidth: Int? = null,
+    @SerialName("video_height") val videoHeight: Int? = null,
+    @SerialName("video_hdr") val videoHdr: String? = null,
+    @SerialName("audio_codec") val audioCodec: String? = null,
+    @SerialName("audio_channels") val audioChannels: Int? = null,
+    val bitrate: Long? = null,
+    @SerialName("file_size") val fileSize: Long? = null,
+    @SerialName("duration_ms") val durationMs: Long? = null,
 )
 
 @Serializable
@@ -151,6 +175,9 @@ data class MediaItemDetailDTO(
     @SerialName("episode_number") val episodeNumber: Int? = null,
     @SerialName("absolute_episode_number") val absoluteEpisodeNumber: Int? = null,
     @SerialName("release_group") val releaseGroup: String? = null,
+    val edition: String? = null,
+    @SerialName("version_label") val versionLabel: String? = null,
+    @SerialName("version_count") val versionCount: Int? = null,
     val container: String? = null,
     @SerialName("duration_ms") val durationMs: Long = 0,
     @SerialName("video_codec") val videoCodec: String? = null,
@@ -165,6 +192,9 @@ data class MediaItemDetailDTO(
     @SerialName("backdrop_url") val backdropUrl: String? = null,
     val overview: String? = null,
     val rating: Double? = null,
+    /** TMDB vote count behind `rating`; null when unknown or from older servers. */
+    @SerialName("rating_votes") val ratingVotes: Int? = null,
+    @SerialName("external_ratings") val externalRatings: ExternalRatingsDTO? = null,
     @SerialName("content_rating") val contentRating: String? = null,
     @SerialName("created_at") val createdAt: String = "",
     val tagline: String? = null,
@@ -188,6 +218,8 @@ data class MediaItemDetailDTO(
     val progress: ProgressDTO? = null,
     @SerialName("in_watchlist") val inWatchlist: Boolean = false,
     @SerialName("is_favorite") val isFavorite: Boolean = false,
+    val versions: List<MediaVersionDTO> = emptyList(),
+    val collections: List<CollectionSummaryDTO> = emptyList(),
 ) {
     fun toSummary(): MediaItemSummaryDTO = MediaItemSummaryDTO(
         id = id,
@@ -201,6 +233,9 @@ data class MediaItemDetailDTO(
         episodeNumber = episodeNumber,
         absoluteEpisodeNumber = absoluteEpisodeNumber,
         releaseGroup = releaseGroup,
+        edition = edition,
+        versionLabel = versionLabel,
+        versionCount = versionCount,
         container = container,
         durationMs = durationMs,
         videoCodec = videoCodec,
@@ -215,6 +250,8 @@ data class MediaItemDetailDTO(
         backdropUrl = backdropUrl,
         overview = overview,
         rating = rating,
+        ratingVotes = ratingVotes,
+        externalRatings = externalRatings,
         contentRating = contentRating,
         genres = genres,
         createdAt = createdAt,

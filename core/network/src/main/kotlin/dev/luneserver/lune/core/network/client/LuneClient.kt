@@ -121,6 +121,9 @@ class LuneClient(
         return baseUrl + normalizedPath
     }
 
+    /** Plain `http` to a public (non-private, non-loopback) host: warn before sending a password. */
+    fun isCleartextToPublicHost(url: String = baseUrl): Boolean = Companion.isCleartextToPublicHost(url)
+
     fun isSameOrigin(url: String): Boolean {
         val target = url.toHttpUrlOrNull() ?: return false
         val base = baseUrl.toHttpUrlOrNull() ?: return false
@@ -228,6 +231,18 @@ class LuneClient(
             queryParams = listOf("limit" to limit.coerceIn(1, 24).toString()),
             authenticated = true,
         )
+
+    /**
+     * A library's Recently Added cards (`GET /api/v1/libraries/{id}/recent`), newest first: a lone new
+     * episode as that episode, two or more episodes of a series added within 24 h as the series.
+     */
+    suspend fun recentlyAdded(libraryId: String, limit: Int = 20): List<RecentlyAddedEntryDTO> =
+        send<RecentlyAddedResponse>(
+            "GET",
+            "/api/v1/libraries/${encodeSegment(libraryId)}/recent",
+            queryParams = listOf("limit" to limit.coerceIn(1, 50).toString()),
+            authenticated = true,
+        ).items
 
     // ── 4. Series ────────────────────────────────────────────────────────────
 
@@ -364,13 +379,16 @@ class LuneClient(
 
     suspend fun updateProfile(
         displayName: String? = null,
+        avatarIcon: String? = null,
         preferences: UserPreferences? = null,
     ): UserProfileDTO = send(
         "PATCH",
         "/api/v1/users/me",
-        body = UpdateProfileRequest(displayName = displayName, preferences = preferences),
+        body = UpdateProfileRequest(displayName = displayName, avatarIcon = avatarIcon, preferences = preferences),
         authenticated = true,
     )
+
+    suspend fun updateMyAvatarIcon(icon: String): UserProfileDTO = updateProfile(avatarIcon = icon)
 
     // ── 8. Playback ──────────────────────────────────────────────────────────
 
@@ -426,6 +444,183 @@ class LuneClient(
 
     suspend fun deleteRequest(id: String) {
         sendNoContent("DELETE", "/api/v1/requests/${encodeSegment(id)}", authenticated = true)
+    }
+
+    // ── 10. Collections ──────────────────────────────────────────────────────
+
+    suspend fun listCollections(query: String? = null, limit: Int = 50, offset: Int = 0): ListCollectionsResponse {
+        val params = buildList {
+            add("limit" to limit.coerceIn(1, 200).toString())
+            add("offset" to maxOf(0, offset).toString())
+            if (!query.isNullOrEmpty()) add("q" to query)
+        }
+        return send("GET", "/api/v1/collections", queryParams = params, authenticated = true)
+    }
+
+    suspend fun getCollection(id: String): CollectionDetailDTO =
+        send("GET", "/api/v1/collections/${encodeSegment(id)}", authenticated = true)
+
+    // ── 11. Household Profiles & PIN ─────────────────────────────────────────
+
+    suspend fun listProfiles(): List<ProfileSummaryDTO> =
+        send<ProfilesListResponse>("GET", "/api/v1/profiles", authenticated = true).profiles
+
+    suspend fun createProfile(request: CreateProfileRequest): ProfileSummaryDTO =
+        send("POST", "/api/v1/profiles", body = request, authenticated = true)
+
+    suspend fun updateManagedProfile(id: String, request: UpdateManagedProfileRequest): ProfileSummaryDTO =
+        send("PATCH", "/api/v1/profiles/${encodeSegment(id)}", body = request, authenticated = true)
+
+    suspend fun deleteProfile(id: String) {
+        sendNoContent("DELETE", "/api/v1/profiles/${encodeSegment(id)}", authenticated = true)
+    }
+
+    /**
+     * Switches this session to another household profile, rotating the stored tokens. PIN /
+     * owner-approval 401s surface as [LuneApiError.ProfileAuth] and never trigger a token refresh.
+     */
+    suspend fun switchProfile(
+        profileId: String,
+        pin: String? = null,
+        password: String? = null,
+        clientName: String? = null,
+    ): TokenResponse {
+        val token: TokenResponse = send(
+            "POST",
+            "/api/v1/profiles/switch",
+            body = SwitchProfileRequest(profileId = profileId, pin = pin, password = password, clientName = clientName),
+            authenticated = true,
+        )
+        applyTokenResponse(token)
+        return token
+    }
+
+    suspend fun setPin(pin: String, currentPassword: String? = null, currentPin: String? = null): SetPinResponse =
+        send("PUT", "/api/v1/users/me/pin", body = SetPinRequest(pin, currentPassword, currentPin), authenticated = true)
+
+    // ── 12. Watch Together ───────────────────────────────────────────────────
+
+    suspend fun togetherOverview(): TogetherOverview = send("GET", "/api/v1/together", authenticated = true)
+
+    /** Starts a room for [itemId] in the lobby at [startPositionMs], with this session as host. */
+    suspend fun createTogetherRoom(
+        itemId: String,
+        startPositionMs: Long = 0,
+        controlMode: TogetherControlMode? = null,
+        waitForAll: Boolean? = null,
+    ): TogetherRoomResponse = send(
+        "POST",
+        "/api/v1/together",
+        body = CreateTogetherRoomRequest(itemId, maxOf(0L, startPositionMs), controlMode, waitForAll),
+        authenticated = true,
+    )
+
+    /** Joins by code; the code is normalised (`abc-def` → `ABCDEF`) first. */
+    suspend fun joinTogetherRoom(code: String): TogetherRoomResponse =
+        send("POST", "/api/v1/together/join", body = JoinTogetherRoomRequest(TogetherCode.normalize(code)), authenticated = true)
+
+    suspend fun togetherRoom(id: String): TogetherRoomResponse =
+        send("GET", "/api/v1/together/${encodeSegment(id)}", authenticated = true)
+
+    suspend fun updateTogetherRoom(
+        id: String,
+        controlMode: TogetherControlMode? = null,
+        waitForAll: Boolean? = null,
+        locked: Boolean? = null,
+    ): TogetherRoom = send(
+        "PATCH",
+        "/api/v1/together/${encodeSegment(id)}",
+        body = UpdateTogetherRoomRequest(controlMode, waitForAll, locked),
+        authenticated = true,
+    )
+
+    suspend fun controlTogetherRoom(
+        id: String,
+        action: TogetherControlAction,
+        positionMs: Long? = null,
+        itemId: String? = null,
+        baseSeq: Long? = null,
+    ): TogetherRoom = send(
+        "POST",
+        "/api/v1/together/${encodeSegment(id)}/control",
+        body = TogetherControlRequest(action, positionMs?.let { maxOf(0L, it) }, itemId, baseSeq),
+        authenticated = true,
+    )
+
+    suspend fun togetherHeartbeat(id: String, status: TogetherLocalStatus, positionMs: Long, epoch: Long): TogetherHeartbeatAck =
+        send(
+            "POST",
+            "/api/v1/together/${encodeSegment(id)}/heartbeat",
+            body = TogetherHeartbeatRequest(status, maxOf(0L, positionMs), epoch),
+            authenticated = true,
+        )
+
+    /** `"me"` leaves; another member ID removes that member (host only). */
+    suspend fun removeTogetherMember(roomId: String, memberId: String = "me") {
+        sendNoContent("DELETE", "/api/v1/together/${encodeSegment(roomId)}/members/${encodeSegment(memberId)}", authenticated = true)
+    }
+
+    suspend fun togetherPeople(): TogetherPeople = send("GET", "/api/v1/together/people", authenticated = true)
+
+    suspend fun addTogetherPerson(username: String): TogetherPerson =
+        send("POST", "/api/v1/together/people", body = AddTogetherPersonRequest(username), authenticated = true)
+
+    suspend fun setTogetherFavourite(userId: String, favourite: Boolean) {
+        sendNoContent("PUT", "/api/v1/together/people/${encodeSegment(userId)}", bodyJson = json.encodeToString(SetTogetherFavouriteRequest(favourite)), authenticated = true)
+    }
+
+    suspend fun createTogetherGroup(name: String, memberIds: List<String>): TogetherGroup =
+        send("POST", "/api/v1/together/groups", body = SaveTogetherGroupRequest(name, memberIds), authenticated = true)
+
+    suspend fun updateTogetherGroup(id: String, name: String? = null, memberIds: List<String>? = null): TogetherGroup =
+        send("PATCH", "/api/v1/together/groups/${encodeSegment(id)}", body = UpdateTogetherGroupRequest(name, memberIds), authenticated = true)
+
+    suspend fun deleteTogetherGroup(id: String) {
+        sendNoContent("DELETE", "/api/v1/together/groups/${encodeSegment(id)}", authenticated = true)
+    }
+
+    suspend fun setTogetherInvitePolicy(policy: TogetherInvitePolicy) {
+        sendNoContent("PUT", "/api/v1/together/settings", bodyJson = json.encodeToString(TogetherSettingsRequest(policy)), authenticated = true)
+    }
+
+    suspend fun inviteToTogetherRoom(
+        roomId: String,
+        usernames: List<String>? = null,
+        userIds: List<String>? = null,
+        groupIds: List<String>? = null,
+    ): List<TogetherInviteResult> = send<TogetherInviteRequest, TogetherInviteResponse>(
+        "POST",
+        "/api/v1/together/${encodeSegment(roomId)}/invites",
+        body = TogetherInviteRequest(usernames, userIds, groupIds),
+        authenticated = true,
+    ).results
+
+    suspend fun acceptTogetherInvite(roomId: String): TogetherRoomResponse =
+        send("POST", "/api/v1/together/invites/${encodeSegment(roomId)}/accept", authenticated = true)
+
+    suspend fun declineTogetherInvite(roomId: String) {
+        sendNoContent("DELETE", "/api/v1/together/invites/${encodeSegment(roomId)}", authenticated = true)
+    }
+
+    // ── 13. In-App Notifications ─────────────────────────────────────────────
+
+    suspend fun listUserNotifications(limit: Int = 30): UserNotificationsListResponse =
+        send("GET", "/api/v1/notifications", queryParams = listOf("limit" to limit.coerceIn(1, 50).toString()), authenticated = true)
+
+    /** Marks one notification read; returns the remaining unread count. */
+    suspend fun markUserNotificationRead(id: String): Int =
+        send<NotificationUnreadCountResponse>("POST", "/api/v1/notifications/${encodeSegment(id)}/read", authenticated = true).unreadCount
+
+    suspend fun markAllUserNotificationsRead(): Int =
+        send<NotificationUnreadCountResponse>("POST", "/api/v1/notifications/read-all", authenticated = true).unreadCount
+
+    suspend fun deleteUserNotification(id: String) {
+        sendNoContent("DELETE", "/api/v1/notifications/${encodeSegment(id)}", authenticated = true)
+    }
+
+    /** Clears read notifications, or every notification when [all] is true. */
+    suspend fun clearUserNotifications(all: Boolean = false) {
+        sendNoContent("DELETE", "/api/v1/notifications", queryParams = if (all) listOf("all" to "true") else emptyList(), authenticated = true)
     }
 
     // ── Private HTTP Pipeline & Coalesced Refresh ────────────────────────────
@@ -505,9 +700,10 @@ class LuneClient(
         method: String,
         path: String,
         queryParams: List<Pair<String, String>> = emptyList(),
+        bodyJson: String? = null,
         authenticated: Boolean,
     ) {
-        performRequest(method, path, queryParams, null, authenticated, false)
+        performRequest(method, path, queryParams, bodyJson, authenticated, false)
     }
 
     private suspend fun performRequest(
@@ -520,17 +716,25 @@ class LuneClient(
     ): String {
         val bearer = if (authenticated) validAccessToken(forceRefresh = false) else null
         var raw = executeRaw(method, path, queryParams, bodyJson, bearer)
-        if (authenticated && raw.status == 401 && credentials != null) {
+        // A PIN / owner-approval 401 is answered by the user, not by refreshing tokens.
+        val isPinChallenge = raw.status == 401 && (raw.profileAuthError != null || raw.pinRequired)
+        if (authenticated && raw.status == 401 && !isPinChallenge && credentials != null) {
             val freshToken = validAccessToken(forceRefresh = true)
             raw = executeRaw(method, path, queryParams, bodyJson, freshToken)
         }
         if (raw.status !in 200..299) {
-            throw LuneApiError.fromHttp(raw.status, raw.body, isDeviceTokenPoll, raw.totpRequired)
+            throw LuneApiError.fromHttp(raw.status, raw.body, isDeviceTokenPoll, raw.totpRequired, raw.profileAuthError, raw.pinRequired)
         }
         return raw.body
     }
 
-    private data class RawResponse(val status: Int, val body: String, val totpRequired: Boolean)
+    private data class RawResponse(
+        val status: Int,
+        val body: String,
+        val totpRequired: Boolean,
+        val profileAuthError: String? = null,
+        val pinRequired: Boolean = false,
+    )
 
     private suspend fun executeRaw(
         method: String,
@@ -563,7 +767,13 @@ class LuneClient(
                 val totpHeader = response.header("X-Lune-TOTP-Required")
                     ?.trim()
                     .equals("true", ignoreCase = true)
-                RawResponse(response.code, response.body?.string() ?: "", totpHeader)
+                RawResponse(
+                    status = response.code,
+                    body = response.body?.string() ?: "",
+                    totpRequired = totpHeader,
+                    profileAuthError = response.header("X-Lune-Profile-Auth-Error")?.trim()?.takeIf { it.isNotEmpty() },
+                    pinRequired = response.header("X-Lune-PIN-Required")?.trim().equals("true", ignoreCase = true),
+                )
             }
         } catch (e: IOException) {
             throw LuneApiError.NetworkError(e)
@@ -621,15 +831,56 @@ class LuneClient(
                         progress = null,
                         lastPlayedAt = entry.lastPlayedAt,
                         isNextUp = true,
+                        activityAt = entry.sortDate,
                     )
                 )
             }
 
-            merged.sortByDescending { it.lastPlayedAt }
+            merged.sortByDescending { parseInstantMs(it.activityAt) }
             return merged
         }
 
-        private fun encodeSegment(segment: String): String =
+        /** Plain `http` to a public (non-private, non-loopback) host. Matches lune-apple. */
+        fun isCleartextToPublicHost(url: String): Boolean {
+            val parsed = url.toHttpUrlOrNull() ?: return false
+            if (!parsed.scheme.equals("http", ignoreCase = true)) return false
+            val host = parsed.host.lowercase().trim('[', ']')
+            if (host.isEmpty()) return false
+            ipv4Octets(host)?.let { return isPublicIpv4(it) }
+            if (host.contains(":")) {
+                if (host == "::1") return false
+                if (host.startsWith("fe8") || host.startsWith("fe9") || host.startsWith("fea") || host.startsWith("feb")) return false
+                if (host.startsWith("fc") || host.startsWith("fd")) return false
+                if (host.startsWith("::ffff:")) ipv4Octets(host.removePrefix("::ffff:"))?.let { return isPublicIpv4(it) }
+                return true
+            }
+            if (host == "localhost" || !host.contains(".")) return false
+            val localSuffixes = listOf(".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost", ".ts.net")
+            return localSuffixes.none { host.endsWith(it) }
+        }
+
+        private fun isPublicIpv4(o: IntArray): Boolean = when {
+            o[0] == 0 || o[0] == 10 || o[0] == 127 -> false
+            o[0] == 169 && o[1] == 254 -> false
+            o[0] == 192 && o[1] == 168 -> false
+            o[0] == 172 && o[1] in 16..31 -> false
+            o[0] == 100 && o[1] in 64..127 -> false // Tailscale / CGNAT
+            else -> true
+        }
+
+        private fun ipv4Octets(host: String): IntArray? {
+            val parts = host.split(".")
+            if (parts.size != 4) return null
+            val octets = parts.map { it.toIntOrNull()?.takeIf { v -> v in 0..255 } ?: return null }
+            return octets.toIntArray()
+        }
+
+        private fun parseInstantMs(iso: String): Long =
+            runCatching { Instant.parse(iso).toEpochMilli() }.getOrElse {
+                runCatching { java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli() }.getOrDefault(0L)
+            }
+
+        fun encodeSegment(segment: String): String =
             URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
     }
 }

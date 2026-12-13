@@ -1,9 +1,46 @@
 package dev.luneserver.lune.core.network.client
 
+import dev.luneserver.lune.core.network.models.ProfileSwitchRequirement
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+/** A profile PIN / owner-approval challenge from `X-Lune-Profile-Auth-Error`. */
+enum class ProfileAuthChallenge(val wireValue: String) {
+    PIN_REQUIRED("pin_required"),
+    INVALID_PIN("invalid_pin"),
+    OWNER_PIN_REQUIRED("owner_pin_required"),
+    OWNER_PASSWORD_REQUIRED("owner_password_required"),
+    INVALID_OWNER_PASSWORD("invalid_owner_password"),
+    CURRENT_PIN_REQUIRED("current_pin_required"),
+    INVALID_CURRENT_PASSWORD("invalid_current_password");
+
+    /** The prompt a switch needs next, when this challenge asks for one. */
+    val switchRequirement: ProfileSwitchRequirement?
+        get() = when (this) {
+            PIN_REQUIRED -> ProfileSwitchRequirement.PIN
+            OWNER_PIN_REQUIRED -> ProfileSwitchRequirement.OWNER_PIN
+            OWNER_PASSWORD_REQUIRED -> ProfileSwitchRequirement.OWNER_PASSWORD
+            else -> null
+        }
+
+    companion object {
+        /** Parses the header; an unknown non-empty value means the PIN was wrong. */
+        fun fromHeader(raw: String?): ProfileAuthChallenge? {
+            val v = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+            return entries.firstOrNull { it.wireValue == v } ?: INVALID_PIN
+        }
+    }
+}
+
 sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Exception(message) {
+    /** The PIN / owner challenge carried by this error, if any. */
+    val profileAuthChallenge: ProfileAuthChallenge?
+        get() = (this as? ProfileAuth)?.challenge
+
+    /** The server asked for (or rejected) a PIN. */
+    val isPinChallenge: Boolean
+        get() = this is PinRequired || (this is ProfileAuth && (challenge == ProfileAuthChallenge.PIN_REQUIRED || challenge == ProfileAuthChallenge.OWNER_PIN_REQUIRED))
+
     class InvalidServerUrl(raw: String) : LuneApiError("Invalid server URL: $raw")
     class NotLuneServer(brand: String) : LuneApiError("Server is not a Lune instance (brand=$brand)")
     class Unauthenticated : LuneApiError("Not signed in", 401)
@@ -11,6 +48,9 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
     class AuthorizationPending : LuneApiError("Waiting for approval", 428)
     class SlowDown : LuneApiError("Polling too fast", 429)
     class ExpiredToken : LuneApiError("Pairing code expired", 410)
+    /** Older servers without `X-Lune-Profile-Auth-Error`: `X-Lune-PIN-Required: true`. */
+    class PinRequired(detail: String) : LuneApiError(detail, 401)
+    class ProfileAuth(val challenge: ProfileAuthChallenge, detail: String) : LuneApiError(detail, 401)
     class HttpError(status: Int, val code: String?, message: String) : LuneApiError(message, status)
     class NetworkError(cause: Throwable) : LuneApiError(cause.message ?: "Network error")
     class DecodingError(detail: String) : LuneApiError("Failed to parse server response: $detail")
@@ -32,6 +72,8 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
             body: String,
             isDeviceTokenPoll: Boolean = false,
             totpRequiredHeader: Boolean = false,
+            profileAuthHeader: String? = null,
+            pinRequiredHeader: Boolean = false,
         ): LuneApiError {
             val env = runCatching { lenientJson.decodeFromString<ErrorEnvelope>(body) }.getOrNull()
             val code = env?.code ?: env?.error
@@ -55,6 +97,10 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
                     "slow_down" -> return SlowDown()
                     "expired_token", "access_denied" -> return ExpiredToken()
                 }
+            }
+            if (status == 401) {
+                ProfileAuthChallenge.fromHeader(profileAuthHeader)?.let { return ProfileAuth(it, msg) }
+                if (pinRequiredHeader) return PinRequired(msg)
             }
             if (totpRequiredHeader ||
                 code.equals("totp_required", ignoreCase = true) ||

@@ -52,9 +52,20 @@ data class UserPreferences(
     @SerialName("auto_skip_credits") val autoSkipCredits: AutoSkipMode = AutoSkipMode.DefaultCredits,
     @SerialName("subtitle_style") val subtitleStyle: SubtitleStyle? = null,
     @SerialName("anime_audio") val animeAudio: AnimeAudioMode = AnimeAudioMode.Default,
+    /** Rating sources shown on hero banners and detail pages. Null = default (`[imdb]`); `[]` hides all. */
+    @Serializable(with = RatingSourceListSerializer::class)
+    @SerialName("rating_sources") val ratingSources: List<RatingSource>? = null,
+    /** In-app notifications shown and recorded for this user (null = default true). */
+    @SerialName("notifications_enabled") val notificationsEnabled: Boolean? = null,
 ) {
     val effectiveSubtitleStyle: SubtitleStyle
         get() = subtitleStyle ?: SubtitleStyle.Default
+
+    val effectiveRatingSources: List<RatingSource>
+        get() = ratingSources ?: RatingSource.DefaultSources
+
+    val isNotificationsEnabled: Boolean
+        get() = notificationsEnabled ?: true
 }
 
 @Serializable
@@ -64,11 +75,17 @@ data class UserDTO(
     @SerialName("display_name") val displayName: String,
     val role: String = "user",
     @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("avatar_icon") val avatarIcon: String? = null,
     @SerialName("all_libraries") val allLibraries: Boolean = false,
     @SerialName("can_request") val canRequest: Boolean = false,
     @SerialName("auto_approve_requests") val autoApproveRequests: Boolean = false,
     @SerialName("totp_enabled") val totpEnabled: Boolean = false,
     @SerialName("totp_required") val totpRequired: Boolean = false,
+    @SerialName("max_content_rating") val maxContentRating: String? = null,
+    @SerialName("is_kids") val isKids: Boolean = false,
+    @SerialName("has_pin") val hasPin: Boolean = false,
+    @SerialName("is_managed") val isManaged: Boolean = false,
+    @SerialName("household_visible") val householdVisible: Boolean = false,
     val preferences: UserPreferences = UserPreferences(),
 ) {
     val isAdmin: Boolean get() = role == "admin"
@@ -82,11 +99,17 @@ data class UserProfileDTO(
     @SerialName("display_name") val displayName: String,
     val role: String = "user",
     @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("avatar_icon") val avatarIcon: String? = null,
     @SerialName("all_libraries") val allLibraries: Boolean = false,
     @SerialName("can_request") val canRequest: Boolean = false,
     @SerialName("auto_approve_requests") val autoApproveRequests: Boolean = false,
     @SerialName("totp_enabled") val totpEnabled: Boolean = false,
     @SerialName("totp_required") val totpRequired: Boolean = false,
+    @SerialName("max_content_rating") val maxContentRating: String? = null,
+    @SerialName("is_kids") val isKids: Boolean = false,
+    @SerialName("has_pin") val hasPin: Boolean = false,
+    @SerialName("is_managed") val isManaged: Boolean = false,
+    @SerialName("household_visible") val householdVisible: Boolean = false,
     @SerialName("library_ids") val libraryIds: List<String> = emptyList(),
     val preferences: UserPreferences = UserPreferences(),
     @SerialName("active_sessions") val activeSessions: Int = 0,
@@ -100,11 +123,17 @@ data class UserProfileDTO(
         displayName = displayName,
         role = role,
         avatarUrl = avatarUrl,
+        avatarIcon = avatarIcon,
         allLibraries = allLibraries,
         canRequest = canRequest,
         autoApproveRequests = autoApproveRequests,
         totpEnabled = totpEnabled,
         totpRequired = totpRequired,
+        maxContentRating = maxContentRating,
+        isKids = isKids,
+        hasPin = hasPin,
+        isManaged = isManaged,
+        householdVisible = householdVisible,
         preferences = preferences,
     )
 }
@@ -176,11 +205,97 @@ data class DeviceTokenRequest(
     @SerialName("device_code") val deviceCode: String,
 )
 
+/** `PATCH /api/v1/users/me`. */
 @Serializable
 data class UpdateProfileRequest(
     @SerialName("display_name") val displayName: String? = null,
+    @SerialName("avatar_icon") val avatarIcon: String? = null,
     val preferences: UserPreferences? = null,
 )
+
+// ── Household profiles ───────────────────────────────────────────────────────
+
+/** What switching to a profile needs (`switch_requires`). */
+enum class ProfileSwitchRequirement(val wireValue: String) {
+    PIN("pin"),
+    OWNER_PIN("owner_pin"),
+    OWNER_PASSWORD("owner_password");
+
+    companion object {
+        fun fromWire(value: String?): ProfileSwitchRequirement? =
+            entries.firstOrNull { it.wireValue == value?.trim()?.lowercase() }
+    }
+}
+
+@Serializable
+data class ProfileSummaryDTO(
+    val id: String,
+    @SerialName("display_name") val displayName: String,
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("avatar_icon") val avatarIcon: String? = null,
+    @SerialName("is_kids") val isKids: Boolean = false,
+    @SerialName("has_pin") val hasPin: Boolean = false,
+    @SerialName("is_managed") val isManaged: Boolean = false,
+    @SerialName("max_content_rating") val maxContentRating: String? = null,
+    val current: Boolean = false,
+    /** Raw `switch_requires`; unknown future values resolve to null via [switchRequires]. */
+    @SerialName("switch_requires") val rawSwitchRequires: String? = null,
+) {
+    val switchRequires: ProfileSwitchRequirement?
+        get() = ProfileSwitchRequirement.fromWire(rawSwitchRequires)
+
+    /** The prompt a card opens: the server's `switch_requires`, else `has_pin` for older servers. */
+    val effectiveSwitchRequirement: ProfileSwitchRequirement?
+        get() = switchRequires ?: if (hasPin) ProfileSwitchRequirement.PIN else null
+}
+
+@Serializable
+data class ProfilesListResponse(val profiles: List<ProfileSummaryDTO> = emptyList())
+
+/** `POST /api/v1/profiles`. */
+@Serializable
+data class CreateProfileRequest(
+    @SerialName("display_name") val displayName: String,
+    @SerialName("avatar_icon") val avatarIcon: String? = null,
+    @SerialName("is_kids") val isKids: Boolean? = null,
+    @SerialName("max_content_rating") val maxContentRating: String? = null,
+    val pin: String? = null,
+    @SerialName("all_libraries") val allLibraries: Boolean? = null,
+    @SerialName("library_ids") val libraryIds: List<String>? = null,
+)
+
+/** `PATCH /api/v1/profiles/{id}`. */
+@Serializable
+data class UpdateManagedProfileRequest(
+    @SerialName("display_name") val displayName: String? = null,
+    @SerialName("avatar_icon") val avatarIcon: String? = null,
+    @SerialName("is_kids") val isKids: Boolean? = null,
+    @SerialName("max_content_rating") val maxContentRating: String? = null,
+    val pin: String? = null,
+    @SerialName("all_libraries") val allLibraries: Boolean? = null,
+    @SerialName("library_ids") val libraryIds: List<String>? = null,
+)
+
+/** `POST /api/v1/profiles/switch`; the response is a [TokenResponse] for the new profile. */
+@Serializable
+data class SwitchProfileRequest(
+    @SerialName("profile_id") val profileId: String,
+    val pin: String? = null,
+    val password: String? = null,
+    @SerialName("client_kind") val clientKind: String = "app",
+    @SerialName("client_name") val clientName: String? = null,
+)
+
+/** `PUT /api/v1/users/me/pin`. */
+@Serializable
+data class SetPinRequest(
+    val pin: String,
+    @SerialName("current_password") val currentPassword: String? = null,
+    @SerialName("current_pin") val currentPin: String? = null,
+)
+
+@Serializable
+data class SetPinResponse(@SerialName("has_pin") val hasPin: Boolean = false)
 
 @Serializable
 data class StoredCredentials(

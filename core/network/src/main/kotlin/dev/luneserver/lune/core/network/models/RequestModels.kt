@@ -14,6 +14,9 @@ data class AnnotatedDiscoverItem(
     @SerialName("poster_url") val posterUrl: String? = null,
     @SerialName("backdrop_url") val backdropUrl: String? = null,
     val rating: Double? = null,
+    /** TMDB vote count behind `rating`; null when unknown or from older servers. */
+    @SerialName("rating_votes") val ratingVotes: Int? = null,
+    @SerialName("external_ratings") val externalRatings: ExternalRatingsDTO? = null,
     @SerialName("is_anime") val isAnime: Boolean = false,
     @SerialName("in_library") val inLibrary: Boolean = false,
     @SerialName("library_item_id") val libraryItemId: String? = null,
@@ -30,7 +33,16 @@ data class DiscoverResult(
     val results: List<AnnotatedDiscoverItem> = emptyList(),
     val page: Int = 1,
     @SerialName("total_pages") val totalPages: Int = 1,
-)
+    /** The page to request next; may be more than `page + 1`. Null at the end and on older servers. */
+    @SerialName("next_page") val nextPage: Int? = null,
+    /** Whether `next_page` exists; null on older servers, where `page < total_pages` applies. */
+    @SerialName("has_more") val hasMore: Boolean? = null,
+) {
+    val resolvedHasMore: Boolean get() = hasMore ?: (page < totalPages)
+
+    /** The page to request next (`next_page`, else `page + 1`), never before `requested + 1`. */
+    fun resolvedNextPage(requested: Int): Int = maxOf(nextPage ?: (page + 1), requested + 1)
+}
 
 data class DiscoverQuery(
     val tab: String = "trending",

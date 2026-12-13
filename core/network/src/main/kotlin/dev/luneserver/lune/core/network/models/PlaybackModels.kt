@@ -178,7 +178,13 @@ data class ContinueWatchingResponse(
 data class NextUpItemDTO(
     val item: MediaItemSummaryDTO,
     @SerialName("last_played_at") val lastPlayedAt: String = "",
-)
+    /** When the series was last active for the user (a new episode counts); older servers omit it. */
+    @SerialName("activity_at") val activityAt: String? = null,
+    @SerialName("new_episode") val newEpisode: Boolean = false,
+) {
+    /** `activity_at`, else `last_played_at` for older servers. */
+    val sortDate: String get() = activityAt?.takeIf { it.isNotEmpty() } ?: lastPlayedAt
+}
 
 @Serializable
 data class NextUpResponse(
@@ -190,6 +196,8 @@ data class HomeUpNextItem(
     val progress: ProgressDTO?,
     val lastPlayedAt: String,
     val isNextUp: Boolean,
+    /** Sort key: Continue Watching by `last_played_at`, Next Up by `activity_at`. */
+    val activityAt: String = lastPlayedAt,
 ) {
     val key: String get() = "${if (isNextUp) "next" else "cont"}::${item.id}"
 }
