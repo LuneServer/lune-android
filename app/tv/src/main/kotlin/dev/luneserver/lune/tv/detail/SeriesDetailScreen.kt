@@ -70,6 +70,11 @@ import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 import dev.luneserver.lune.tv.navigation.AppDestination
 import dev.luneserver.lune.tv.navigation.AppRouter
 import dev.luneserver.lune.tv.navigation.PlaybackLaunchRequest
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.MoreHoriz
+import dev.luneserver.lune.core.ui.components.LuneRatingBadgesRow
+import dev.luneserver.lune.core.ui.components.ratingBadges
+import dev.luneserver.lune.tv.together.WatchTogetherCoordinator
 import kotlinx.coroutines.launch
 
 @Composable
@@ -78,9 +83,12 @@ fun SeriesDetailScreen(
     router: AppRouter,
     libraryId: String?,
     title: String,
+    together: WatchTogetherCoordinator? = null,
 ) {
     val colors = LuneThemeTokens.colors
     val scope = rememberCoroutineScope()
+    var startingTogether by remember { mutableStateOf(false) }
+    var togetherError by remember(libraryId, title) { mutableStateOf<String?>(null) }
     val epoch by router.libraryRefreshEpoch.collectAsState()
 
     var detail by remember(libraryId, title) { mutableStateOf<SeriesDetailDTO?>(null) }
@@ -206,6 +214,9 @@ fun SeriesDetailScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
 
+                            val ratingItems = ratingBadges(series.rating, series.ratingVotes, series.externalRatings, false)
+                            if (ratingItems.isNotEmpty()) LuneRatingBadgesRow(items = ratingItems)
+
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -235,6 +246,8 @@ fun SeriesDetailScreen(
 
                             Spacer(modifier = Modifier.height(4.dp))
 
+                            togetherError?.let { Text(it, color = colors.danger, style = LuneFont.cardSubtitle) }
+
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -249,6 +262,33 @@ fun SeriesDetailScreen(
                                             router.startPlayback(PlaybackLaunchRequest(itemId = firstPlayable.id))
                                         },
                                     )
+                                    if (together != null && authSession.watchTogetherEnabled) {
+                                        LuneIconButton(
+                                            icon = if (startingTogether) Icons.Filled.MoreHoriz else Icons.Filled.Group,
+                                            contentDescription = "Watch Together",
+                                            onClick = {
+                                                if (startingTogether) return@LuneIconButton
+                                                startingTogether = true
+                                                togetherError = null
+                                                scope.launch {
+                                                    try {
+                                                        val progress = series.seasons.asSequence()
+                                                            .flatMap { it.episodes.asSequence() }
+                                                            .firstOrNull { it.item.id == firstPlayable.id }?.progress
+                                                        val startMs = if (progress?.completed == true) 0L else progress?.positionMs ?: 0L
+                                                        together.create(firstPlayable.id, startMs)
+                                                        router.startPlayback(PlaybackLaunchRequest(itemId = firstPlayable.id, startPositionMs = startMs))
+                                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                                        throw e
+                                                    } catch (e: Exception) {
+                                                        togetherError = WatchTogetherCoordinator.message(e, "Couldn’t start Watch Together. Try again.")
+                                                    } finally {
+                                                        startingTogether = false
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                                 val repId = series.representativeItemId ?: firstPlayable?.id
                                 if (repId != null) {

@@ -75,6 +75,16 @@ import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 import dev.luneserver.lune.tv.navigation.AppDestination
 import dev.luneserver.lune.tv.navigation.AppRouter
 import dev.luneserver.lune.tv.navigation.PlaybackLaunchRequest
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.MoreHoriz
+import dev.luneserver.lune.core.network.models.MediaVersionDTO
+import dev.luneserver.lune.core.ui.components.LuneRatingBadgesRow
+import dev.luneserver.lune.core.ui.components.ratingBadges
+import dev.luneserver.lune.tv.common.AlertAction
+import dev.luneserver.lune.tv.common.LuneAlert
+import dev.luneserver.lune.tv.together.WatchTogetherCoordinator
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -85,10 +95,16 @@ fun ItemDetailScreen(
     authSession: AuthSession,
     router: AppRouter,
     itemId: String,
+    together: WatchTogetherCoordinator? = null,
 ) {
     val colors = LuneThemeTokens.colors
     val scope = rememberCoroutineScope()
     val epoch by router.libraryRefreshEpoch.collectAsState()
+    // The version on screen; picking another version swaps the page in place (lune-apple parity).
+    var currentItemId by remember(itemId) { mutableStateOf(itemId) }
+    var showVersionPicker by remember { mutableStateOf(false) }
+    var startingTogether by remember { mutableStateOf(false) }
+    var togetherError by remember(itemId) { mutableStateOf<String?>(null) }
 
     var detail by remember(itemId) { mutableStateOf<MediaItemDetailDTO?>(null) }
     var seasonEpisodes by remember(itemId) { mutableStateOf<List<SeriesEpisodeDTO>>(emptyList()) }
@@ -98,12 +114,12 @@ fun ItemDetailScreen(
     var selectedSubtitleId by remember(itemId) { mutableStateOf<String?>(null) }
     var showMediaInfo by remember { mutableStateOf(false) }
 
-    LaunchedEffect(itemId, epoch) {
+    LaunchedEffect(currentItemId, epoch) {
         if (detail == null) loading = true
         runCatching {
             coroutineScope {
-                val detDef = async { authSession.client.itemDetail(itemId) }
-                val simDef = async { runCatching { authSession.client.similarItems(itemId, 12) }.getOrDefault(SimilarItemsResponse()) }
+                val detDef = async { authSession.client.itemDetail(currentItemId) }
+                val simDef = async { runCatching { authSession.client.similarItems(currentItemId, 12) }.getOrDefault(SimilarItemsResponse()) }
                 val loaded = detDef.await()
                 detail = loaded
                 if (selectedAudioIdx == null) selectedAudioIdx = loaded.selectedAudioIndex
@@ -237,6 +253,9 @@ fun ItemDetailScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
 
+                            val ratingItems = ratingBadges(item.rating, item.ratingVotes, item.externalRatings, item.kind == "episode")
+                            if (ratingItems.isNotEmpty()) LuneRatingBadgesRow(items = ratingItems)
+
                             // Metadata strip
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -247,9 +266,7 @@ fun ItemDetailScreen(
                                 LuneFormat.formatDuration(item.durationMs).takeIf { it.isNotEmpty() }?.let {
                                     Text("· $it", color = colors.inkSecondary, style = LuneFont.cardSubtitle)
                                 }
-                                item.rating?.takeIf { it > 0 }?.let {
-                                    LunePillBadge(String.format(Locale.US, "★ %.1f", it))
-                                }
+                                item.edition?.trim()?.takeIf { it.isNotEmpty() }?.let { LunePillBadge(it) }
                                 LuneFormat.formatResolution(item.videoWidth, item.videoHeight)?.let { LunePillBadge(it) }
                                 LuneFormat.formatHdr(item.videoHdr)?.let { LunePillBadge(it) }
                                 LuneFormat.formatChannels(item.audioChannels)?.let { LunePillBadge(it) }
@@ -307,6 +324,46 @@ fun ItemDetailScreen(
                                                     subtitleId = selectedSubtitleId,
                                                 )
                                             )
+                                        },
+                                    )
+                                }
+
+                                if (item.versions.size >= 2) {
+                                    LuneGlassButton(
+                                        text = currentVersionButtonTitle(item),
+                                        icon = Icons.Filled.Layers,
+                                        onClick = { showVersionPicker = true },
+                                    )
+                                }
+
+                                if (together != null && authSession.watchTogetherEnabled) {
+                                    LuneIconButton(
+                                        icon = if (startingTogether) Icons.Filled.MoreHoriz else Icons.Filled.Group,
+                                        contentDescription = "Watch Together",
+                                        onClick = {
+                                            if (startingTogether) return@LuneIconButton
+                                            startingTogether = true
+                                            togetherError = null
+                                            val startMs = if (hasResume) item.progress?.positionMs ?: 0L else 0L
+                                            scope.launch {
+                                                try {
+                                                    together.create(item.id, startMs)
+                                                    router.startPlayback(
+                                                        PlaybackLaunchRequest(
+                                                            itemId = item.id,
+                                                            startPositionMs = startMs,
+                                                            audioStreamIndex = selectedAudioIdx,
+                                                            subtitleId = selectedSubtitleId,
+                                                        ),
+                                                    )
+                                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                                    throw e
+                                                } catch (e: Exception) {
+                                                    togetherError = WatchTogetherCoordinator.message(e, "Couldn’t start Watch Together. Try again.")
+                                                } finally {
+                                                    startingTogether = false
+                                                }
+                                            }
                                         },
                                     )
                                 }
@@ -370,6 +427,9 @@ fun ItemDetailScreen(
                                     onClick = { showMediaInfo = true },
                                 )
                             }
+                            togetherError?.let {
+                                Text(it, color = colors.danger, style = LuneFont.cardSubtitle)
+                            }
                         }
                     }
                 }
@@ -410,6 +470,32 @@ fun ItemDetailScreen(
                                     selectedSubtitleId = options[(idx + 1) % options.size]
                                 },
                             )
+                        }
+                    }
+                }
+            }
+
+            // ── Collections this title belongs to ────────────────────────────
+            if (authSession.collectionsEnabled && item.collections.isNotEmpty()) {
+                item(key = "collections") {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = "Collections",
+                            color = colors.ink,
+                            style = LuneFont.sectionTitle,
+                            modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(item.collections, key = { it.id }) { collection ->
+                                LuneGlassButton(
+                                    text = collection.name,
+                                    icon = Icons.Filled.GridView,
+                                    onClick = { router.navigate(AppDestination.CollectionDetail(collection.id)) },
+                                )
+                            }
                         }
                     }
                 }
@@ -598,6 +684,23 @@ fun ItemDetailScreen(
     if (showMediaInfo) {
         MediaInfoDialog(item = item, onDismiss = { showMediaInfo = false })
     }
+    if (showVersionPicker) {
+        LuneAlert(
+            title = "Select Version",
+            message = null,
+            onDismiss = { showVersionPicker = false },
+            actions = item.versions.map { version ->
+                AlertAction(versionOptionLabel(version), primary = version.id == item.id) {
+                    showVersionPicker = false
+                    if (version.id != currentItemId) {
+                        selectedAudioIdx = null
+                        selectedSubtitleId = null
+                        currentItemId = version.id
+                    }
+                }
+            } + AlertAction("Cancel") { showVersionPicker = false },
+        )
+    }
 }
 
 @Composable
@@ -654,4 +757,37 @@ private fun InfoRow(label: String, value: String) {
         Text(label, color = colors.inkMuted, fontSize = 13.sp)
         Text(value, color = colors.ink, fontSize = 13.sp, style = LuneFont.tabular)
     }
+}
+
+/** The version button's title: the active version's label, else its edition. */
+private fun currentVersionButtonTitle(item: MediaItemDetailDTO): String {
+    item.versions.firstOrNull { it.id == item.id }?.let { active ->
+        val label = versionOptionLabel(active, includeSize = false)
+        if (label.isNotEmpty()) return label
+    }
+    item.edition?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    item.versionLabel?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+    return "Version"
+}
+
+/** `Director's Cut · 4K · HDR · HEVC · 54.2 GB` (lune-apple `versionOptionLabel`). */
+private fun versionOptionLabel(version: MediaVersionDTO, includeSize: Boolean = true): String {
+    val edition = version.edition?.trim().orEmpty()
+    val rawLabel = version.versionLabel.trim()
+    val parts = mutableListOf<String>()
+    if (rawLabel.isNotEmpty()) {
+        if (edition.isNotEmpty() && !rawLabel.contains(edition, ignoreCase = true)) parts += edition
+        parts += rawLabel
+    } else {
+        if (edition.isNotEmpty()) parts += edition
+        LuneFormat.formatResolution(version.videoWidth, version.videoHeight)?.let { parts += it }
+        LuneFormat.formatHdr(version.videoHdr)?.let { parts += it }
+        version.videoCodec?.takeIf { it.isNotEmpty() }?.let { parts += it.uppercase() }
+    }
+    val size = version.fileSize
+    if (includeSize && size != null && size > 0) {
+        val sizeLabel = LuneFormat.formatFileSize(size)
+        if (!parts.joinToString(" ").contains(sizeLabel, ignoreCase = true)) parts += sizeLabel
+    }
+    return if (parts.isEmpty()) "Version" else parts.joinToString(" · ")
 }
