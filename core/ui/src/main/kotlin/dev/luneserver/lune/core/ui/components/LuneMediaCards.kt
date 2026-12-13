@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -130,7 +132,10 @@ fun LunePosterCard(
             shape = CardDefaults.shape(RoundedCornerShape(LuneRadius.md)),
             scale = CardDefaults.scale(focusedScale = 1.06f),
             border = CardDefaults.border(
-                focusedBorder = Border(BorderStroke(2.dp, colors.accent)),
+                focusedBorder = Border(
+                    border = BorderStroke(2.dp, colors.tone),
+                    inset = (-2).dp,
+                ),
             ),
             colors = CardDefaults.colors(containerColor = colors.surface),
         ) {
@@ -184,7 +189,7 @@ fun LunePosterCard(
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
-                color = if (isFocused) colors.inkStrong else colors.ink,
+                color = if (isFocused) colors.inkStrong else colors.ink.copy(alpha = 0.88f),
                 style = LuneFont.cardTitle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -239,7 +244,10 @@ fun LuneBackdropCard(
             shape = CardDefaults.shape(RoundedCornerShape(LuneRadius.md)),
             scale = CardDefaults.scale(focusedScale = 1.05f),
             border = CardDefaults.border(
-                focusedBorder = Border(BorderStroke(2.dp, colors.accent)),
+                focusedBorder = Border(
+                    border = BorderStroke(2.dp, colors.tone),
+                    inset = (-2).dp,
+                ),
             ),
             colors = CardDefaults.colors(containerColor = colors.surface),
         ) {
@@ -271,7 +279,7 @@ fun LuneBackdropCard(
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
-                color = if (isFocused) colors.inkStrong else colors.ink,
+                color = if (isFocused) colors.inkStrong else colors.ink.copy(alpha = 0.88f),
                 style = LuneFont.cardTitle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -314,7 +322,10 @@ fun LunePersonPortrait(
             shape = CardDefaults.shape(CircleShape),
             scale = CardDefaults.scale(focusedScale = 1.07f),
             border = CardDefaults.border(
-                focusedBorder = Border(BorderStroke(2.dp, colors.accent)),
+                focusedBorder = Border(
+                    border = BorderStroke(2.dp, colors.tone),
+                    inset = (-2).dp,
+                ),
             ),
             colors = CardDefaults.colors(containerColor = colors.elevated),
         ) {
@@ -363,15 +374,17 @@ fun LunePersonPortrait(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PosterBadgeOverlay(
     enabledBadges: Set<PosterBadge>,
     data: PosterBadgeData,
     modifier: Modifier = Modifier,
 ) {
-    Row(
+    FlowRow(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (PosterBadge.RESOLUTION in enabledBadges) {
             LuneFormat.formatResolution(data.videoWidth, data.videoHeight)?.let {

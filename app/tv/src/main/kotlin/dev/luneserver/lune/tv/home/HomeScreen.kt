@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -80,6 +79,8 @@ import dev.luneserver.lune.core.network.models.TogetherPlaybackState
 import dev.luneserver.lune.core.ui.components.LuneRatingBadgesRow
 import dev.luneserver.lune.core.ui.components.ratingBadges
 import dev.luneserver.lune.core.ui.tokens.LuneRadius
+import dev.luneserver.lune.tv.common.AlertAction
+import dev.luneserver.lune.tv.common.LuneAlert
 import dev.luneserver.lune.tv.profiles.ProfileAvatar
 import dev.luneserver.lune.tv.together.WatchTogetherCoordinator
 import kotlinx.coroutines.async
@@ -212,7 +213,10 @@ fun HomeScreen(
     val listState = rememberLazyListState()
     val heroFocusRequester = remember { FocusRequester() }
     var didInitialHeroFocus by remember { mutableStateOf(false) }
-    val heroFocusedRef = remember { booleanArrayOf(true) }
+    // [0] = Hero banner focused, [1] = First Continue Watching shelf focused.
+    // While either holds focus, keep Home pinned at scroll index 0 so sweeping across Continue
+    // Watching updates the full hero banner right above it (matching lune-apple's HomeView).
+    val topSectionFocusedRef = remember { booleanArrayOf(true, false) }
 
     LaunchedEffect(loading) {
         if (!loading && !didInitialHeroFocus) {
@@ -221,20 +225,23 @@ fun HomeScreen(
         }
     }
 
-    ProvideTvScrollPivot(parentFraction = 0.24f, isHeroFocused = { heroFocusedRef[0] }) {
+    ProvideTvScrollPivot(
+        parentFraction = 0.24f,
+        isHeroFocused = { topSectionFocusedRef[0] || topSectionFocusedRef[1] },
+    ) {
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvas),
         contentPadding = PaddingValues(bottom = 48.dp),
-        verticalArrangement = Arrangement.spacedBy(LuneSpacing.shelfSpacing),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         // ── Hero Banner ──────────────────────────────────────────────────────
         item(key = "hero") {
             Box(
                 modifier = Modifier.onFocusChanged { state ->
-                    heroFocusedRef[0] = state.hasFocus
+                    topSectionFocusedRef[0] = state.hasFocus
                     if (state.hasFocus) {
                         scope.launch { listState.animateScrollToItem(0) }
                     }
@@ -295,6 +302,12 @@ fun HomeScreen(
                         onOpenItem = { router.navigate(AppDestination.ItemDetail(it.item.id)) },
                         onFocusKey = { key -> focusedUpNextKey = key },
                         onLongPressRemove = { pendingRemoveItem = it },
+                        onShelfFocusChanged = { focused ->
+                            topSectionFocusedRef[1] = focused && !showInvites
+                            if (focused && !showInvites) {
+                                scope.launch { listState.animateScrollToItem(0) }
+                            }
+                        },
                     )
                 }
             }
@@ -310,6 +323,12 @@ fun HomeScreen(
                         onOpenItem = { router.navigate(AppDestination.ItemDetail(it.item.id)) },
                         onFocusKey = { key -> focusedUpNextKey = key },
                         onLongPressRemove = { pendingRemoveItem = it },
+                        onShelfFocusChanged = { focused ->
+                            topSectionFocusedRef[1] = focused && !showInvites
+                            if (focused && !showInvites) {
+                                scope.launch { listState.animateScrollToItem(0) }
+                            }
+                        },
                     )
                 }
             }
@@ -318,12 +337,21 @@ fun HomeScreen(
                     HomeUpNextItem(it.item, null, it.lastPlayedAt, true)
                 }
                 item(key = "next_up") {
+                    val isFirstUpNext = continueItems.isEmpty()
                     UpNextShelf(
                         title = "Next Up",
                         entries = nuEntries,
                         onOpenItem = { router.navigate(AppDestination.ItemDetail(it.item.id)) },
                         onFocusKey = { key -> focusedUpNextKey = key },
                         onLongPressRemove = { pendingRemoveItem = it },
+                        onShelfFocusChanged = { focused ->
+                            if (isFirstUpNext) {
+                                topSectionFocusedRef[1] = focused && !showInvites
+                                if (focused && !showInvites) {
+                                    scope.launch { listState.animateScrollToItem(0) }
+                                }
+                            }
+                        },
                     )
                 }
             }
@@ -332,26 +360,28 @@ fun HomeScreen(
         // ── My List Shelf ────────────────────────────────────────────────────
         if (watchlistItems.isNotEmpty()) {
             item(key = "my_list") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "My List",
                         color = colors.ink,
                         style = LuneFont.sectionTitle,
                         modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
                     )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
-                        horizontalArrangement = Arrangement.spacedBy(LuneSpacing.cardSpacing),
-                    ) {
-                        items(watchlistItems, key = { it.id }) { item ->
-                            LunePosterCard(
-                                title = item.title,
-                                subtitle = item.year?.toString(),
-                                posterUrl = item.posterUrl,
-                                enabledBadges = enabledBadges,
-                                badgeData = PosterBadgeData.of(item),
-                                onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
-                            )
+                    ProvideTvScrollPivot(parentFraction = 0.06f) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(LuneSpacing.cardSpacing),
+                        ) {
+                            items(watchlistItems, key = { it.id }) { item ->
+                                LunePosterCard(
+                                    title = item.title,
+                                    subtitle = item.year?.toString(),
+                                    posterUrl = item.posterUrl,
+                                    enabledBadges = enabledBadges,
+                                    badgeData = PosterBadgeData.of(item),
+                                    onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
+                                )
+                            }
                         }
                     }
                 }
@@ -360,7 +390,7 @@ fun HomeScreen(
 
         // ── Recently Added Shelves per Library ───────────────────────────────
         items(recentShelves, key = { "recent_${it.library.id}" }) { shelf ->
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -380,37 +410,39 @@ fun HomeScreen(
                         },
                     )
                 }
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
-                    horizontalArrangement = Arrangement.spacedBy(LuneSpacing.cardSpacing),
-                ) {
-                    items(shelf.entries, key = { it.id }) { entry ->
-                        val series = entry.series
-                        val item = entry.item
-                        if (entry.isSeries && series != null) {
-                            LunePosterCard(
-                                title = series.title,
-                                subtitle = if (entry.newEpisodeCount > 0) {
-                                    LuneFormat.newEpisodesSubtitle(entry.newEpisodeCount)
-                                } else {
-                                    LuneFormat.cardSubtitle(series)
-                                },
-                                posterUrl = series.posterUrl,
-                                enabledBadges = enabledBadges,
-                                badgeData = PosterBadgeData.of(series),
-                                watched = entry.watched,
-                                onClick = { router.navigate(AppDestination.SeriesDetail(series.libraryId, series.title)) },
-                            )
-                        } else if (item != null) {
-                            LunePosterCard(
-                                title = LuneFormat.cardTitle(item),
-                                subtitle = LuneFormat.recentCardSubtitle(item),
-                                posterUrl = item.posterUrl,
-                                enabledBadges = enabledBadges,
-                                badgeData = PosterBadgeData.of(item),
-                                watched = entry.watched,
-                                onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
-                            )
+                ProvideTvScrollPivot(parentFraction = 0.06f) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(LuneSpacing.cardSpacing),
+                    ) {
+                        items(shelf.entries, key = { it.id }) { entry ->
+                            val series = entry.series
+                            val item = entry.item
+                            if (entry.isSeries && series != null) {
+                                LunePosterCard(
+                                    title = series.title,
+                                    subtitle = if (entry.newEpisodeCount > 0) {
+                                        LuneFormat.newEpisodesSubtitle(entry.newEpisodeCount)
+                                    } else {
+                                        LuneFormat.cardSubtitle(series)
+                                    },
+                                    posterUrl = series.posterUrl,
+                                    enabledBadges = enabledBadges,
+                                    badgeData = PosterBadgeData.of(series),
+                                    watched = entry.watched,
+                                    onClick = { router.navigate(AppDestination.SeriesDetail(series.libraryId, series.title)) },
+                                )
+                            } else if (item != null) {
+                                LunePosterCard(
+                                    title = LuneFormat.cardTitle(item),
+                                    subtitle = LuneFormat.recentCardSubtitle(item),
+                                    posterUrl = item.posterUrl,
+                                    enabledBadges = enabledBadges,
+                                    badgeData = PosterBadgeData.of(item),
+                                    watched = entry.watched,
+                                    onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
+                                )
+                            }
                         }
                     }
                 }
@@ -421,20 +453,16 @@ fun HomeScreen(
 
     // Remove from Continue Watching / Next Up dialog
     pendingRemoveItem?.let { entry ->
-        AlertDialog(
-            onDismissRequest = { pendingRemoveItem = null },
-            containerColor = colors.surface,
-            titleContentColor = colors.ink,
-            textContentColor = colors.inkSecondary,
-            title = {
-                Text(if (entry.isNextUp) "Remove from Next Up?" else "Remove from Continue Watching?")
-            },
-            text = {
-                Text("Remove \"${entry.item.seriesTitle ?: entry.item.title}\" from your Home shelf?")
-            },
-            confirmButton = {
-                LunePrimaryButton(
-                    text = "Remove",
+        LuneAlert(
+            title = if (entry.isNextUp) "Remove from Next Up?" else "Remove from Continue Watching?",
+            message = "Remove \"${entry.item.seriesTitle ?: entry.item.title}\" from your Home shelf?",
+            onDismiss = { pendingRemoveItem = null },
+            actions = listOf(
+                AlertAction(label = "Cancel", onClick = { pendingRemoveItem = null }),
+                AlertAction(
+                    label = "Remove",
+                    destructive = true,
+                    primary = true,
                     onClick = {
                         pendingRemoveItem = null
                         scope.launch {
@@ -454,11 +482,8 @@ fun HomeScreen(
                             router.notifyLibraryMutation()
                         }
                     },
-                )
-            },
-            dismissButton = {
-                LuneGlassButton(text = "Cancel", onClick = { pendingRemoveItem = null })
-            },
+                ),
+            ),
         )
     }
 }
@@ -515,7 +540,7 @@ private fun HomeHeroBanner(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 310.dp),
+            .heightIn(min = 274.dp),
     ) {
         Crossfade(
             targetState = backdropUrl,
@@ -538,11 +563,11 @@ private fun HomeHeroBanner(
                 .padding(
                     start = LuneSpacing.screenHorizontal,
                     end = LuneSpacing.screenHorizontal,
-                    top = 36.dp,
-                    bottom = 22.dp,
+                    top = 24.dp,
+                    bottom = 14.dp,
                 )
                 .widthIn(max = 540.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (eyebrow != null) {
                 Text(
@@ -663,44 +688,67 @@ private fun UpNextShelf(
     onOpenItem: (HomeUpNextItem) -> Unit,
     onFocusKey: (String?) -> Unit,
     onLongPressRemove: (HomeUpNextItem) -> Unit,
+    onShelfFocusChanged: (Boolean) -> Unit = {},
 ) {
     val colors = LuneThemeTokens.colors
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(
-            text = title,
-            color = colors.ink,
-            style = LuneFont.sectionTitle,
-            modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
-        )
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
-            horizontalArrangement = Arrangement.spacedBy(LuneSpacing.cardSpacing),
+    var shelfFocused by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = LuneSpacing.screenHorizontal),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            items(entries, key = { it.key }) { entry ->
-                val isEp = entry.item.kind == "episode"
-                val cardTitle = if (isEp) entry.item.seriesTitle ?: entry.item.title else entry.item.title
-                val cardSub = if (isEp) {
-                    LuneFormat.episodeSubtitle(entry.item)
-                } else {
-                    LuneFormat.formatRemaining(entry.progress, entry.item.durationMs)
-                }
-                val badge = if (entry.isNextUp) {
-                    "Next up"
-                } else {
-                    LuneFormat.formatRemaining(entry.progress, entry.item.durationMs)
-                }
-                LuneBackdropCard(
-                    title = cardTitle,
-                    subtitle = cardSub,
-                    imageUrl = entry.item.backdropUrl ?: entry.item.posterUrl,
-                    badgeText = badge,
-                    progressFraction = entry.progress?.fractionCompleted,
-                    onClick = { onOpenItem(entry) },
-                    onLongClick = { onLongPressRemove(entry) },
-                    onFocusChange = { focused ->
-                        if (focused) onFocusKey(entry.key) else onFocusKey(null)
-                    },
+            Text(
+                text = title,
+                color = colors.ink,
+                style = LuneFont.sectionTitle,
+            )
+            if (shelfFocused) {
+                Text(
+                    text = "Hold Select to remove",
+                    color = colors.inkMuted,
+                    style = LuneFont.cardSubtitle,
                 )
+            }
+        }
+        ProvideTvScrollPivot(parentFraction = 0.06f) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(LuneSpacing.cardSpacing),
+                modifier = Modifier.onFocusChanged { state ->
+                    shelfFocused = state.hasFocus
+                    onShelfFocusChanged(state.hasFocus)
+                },
+            ) {
+                items(entries, key = { it.key }) { entry ->
+                    val isEp = entry.item.kind == "episode"
+                    val cardTitle = if (isEp) entry.item.seriesTitle ?: entry.item.title else entry.item.title
+                    val cardSub = if (isEp) {
+                        LuneFormat.episodeSubtitle(entry.item)
+                    } else {
+                        LuneFormat.formatRemaining(entry.progress, entry.item.durationMs)
+                    }
+                    val badge = if (entry.isNextUp) {
+                        "Next up"
+                    } else {
+                        LuneFormat.formatRemaining(entry.progress, entry.item.durationMs)
+                    }
+                    LuneBackdropCard(
+                        title = cardTitle,
+                        subtitle = cardSub,
+                        imageUrl = entry.item.backdropUrl ?: entry.item.posterUrl,
+                        width = 220.dp,
+                        badgeText = badge,
+                        progressFraction = entry.progress?.fractionCompleted,
+                        onClick = { onOpenItem(entry) },
+                        onLongClick = { onLongPressRemove(entry) },
+                        onFocusChange = { focused ->
+                            if (focused) onFocusKey(entry.key) else onFocusKey(null)
+                        },
+                    )
+                }
             }
         }
     }

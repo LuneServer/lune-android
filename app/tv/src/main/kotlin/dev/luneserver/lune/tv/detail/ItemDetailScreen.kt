@@ -1,5 +1,11 @@
 package dev.luneserver.lune.tv.detail
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -23,14 +29,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,14 +56,17 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.luneserver.lune.core.network.auth.AuthSession
 import dev.luneserver.lune.core.network.client.LuneClient
+import dev.luneserver.lune.core.network.models.AudioTrackDTO
 import dev.luneserver.lune.core.network.models.MediaItemDetailDTO
 import dev.luneserver.lune.core.network.models.SeriesEpisodeDTO
 import dev.luneserver.lune.core.network.models.SimilarItemsResponse
+import dev.luneserver.lune.core.network.models.SubtitleStreamDTO
 import dev.luneserver.lune.core.ui.components.LuneArtworkImage
 import dev.luneserver.lune.core.ui.components.LuneBackdropCard
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
@@ -91,6 +101,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+private enum class HeroInlinePanel { TRACKS, MEDIA_INFO }
+
 @Composable
 fun ItemDetailScreen(
     authSession: AuthSession,
@@ -113,7 +125,7 @@ fun ItemDetailScreen(
     var loading by remember(itemId) { mutableStateOf(true) }
     var selectedAudioIdx by remember(itemId) { mutableStateOf<Int?>(null) }
     var selectedSubtitleId by remember(itemId) { mutableStateOf<String?>(null) }
-    var showMediaInfo by remember { mutableStateOf(false) }
+    var expandedPanel by remember(itemId) { mutableStateOf<HeroInlinePanel?>(null) }
 
     LaunchedEffect(currentItemId, epoch) {
         if (detail == null) loading = true
@@ -422,55 +434,62 @@ fun ItemDetailScreen(
                                     },
                                 )
 
+                                if (item.audioTracks.isNotEmpty() || item.subtitles.isNotEmpty()) {
+                                    val isTracksOpen = expandedPanel == HeroInlinePanel.TRACKS
+                                    LuneIconButton(
+                                        icon = Icons.Filled.ClosedCaption,
+                                        contentDescription = "Audio & Subtitles",
+                                        active = isTracksOpen,
+                                        onClick = {
+                                            expandedPanel = if (isTracksOpen) null else HeroInlinePanel.TRACKS
+                                        },
+                                    )
+                                }
+
+                                val isInfoOpen = expandedPanel == HeroInlinePanel.MEDIA_INFO
                                 LuneIconButton(
                                     icon = Icons.Filled.Info,
                                     contentDescription = "Media Info",
-                                    onClick = { showMediaInfo = true },
+                                    active = isInfoOpen,
+                                    onClick = {
+                                        expandedPanel = if (isInfoOpen) null else HeroInlinePanel.MEDIA_INFO
+                                    },
                                 )
                             }
                             togetherError?.let {
                                 Text(it, color = colors.danger, style = LuneFont.cardSubtitle)
                             }
-                        }
-                    }
-                }
-            }
 
-            // ── Pre-play Audio & Subtitles Pickers ───────────────────────────
-            if (item.audioTracks.size > 1 || item.subtitles.isNotEmpty()) {
-                item(key = "tracks") {
-                    Row(
-                        modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (item.audioTracks.size > 1) {
-                            val currentAudio = item.audioTracks.firstOrNull { it.index == selectedAudioIdx }
-                                ?: item.audioTracks.first()
-                            LuneGlassButton(
-                                text = "Audio: ${LuneFormat.audioTrackLabel(currentAudio)}",
-                                onClick = {
-                                    val idx = item.audioTracks.indexOfFirst { it.index == selectedAudioIdx }
-                                    val next = item.audioTracks[(idx + 1) % item.audioTracks.size]
-                                    selectedAudioIdx = next.index
-                                },
-                            )
-                        }
-                        if (item.subtitles.isNotEmpty()) {
-                            val subLabel = when (selectedSubtitleId) {
-                                PlaybackLaunchRequest.SUBTITLES_OFF_ID -> "Off"
-                                null -> "Default"
-                                else -> item.subtitles.firstOrNull { it.index.toString() == selectedSubtitleId }
-                                    ?.let { LuneFormat.subtitleTrackLabel(it) } ?: "Off"
+                            // Inline collapsible Tracks / Media Info panel (matches lune-apple ItemDetailView)
+                            AnimatedVisibility(
+                                visible = expandedPanel != null,
+                                enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                                exit = fadeOut(tween(140)) + shrinkVertically(tween(180)),
+                            ) {
+                                expandedPanel?.let { panel ->
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 6.dp)
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(LuneRadius.md))
+                                            .background(colors.surface.copy(alpha = 0.90f))
+                                            .border(1.dp, colors.tone.copy(alpha = 0.14f), RoundedCornerShape(LuneRadius.md))
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    ) {
+                                        when (panel) {
+                                            HeroInlinePanel.TRACKS -> InlineTracksPanel(
+                                                audioTracks = item.audioTracks,
+                                                subtitles = item.subtitles,
+                                                selectedAudioIdx = selectedAudioIdx,
+                                                selectedSubtitleId = selectedSubtitleId,
+                                                onSelectAudio = { selectedAudioIdx = it },
+                                                onSelectSubtitle = { selectedSubtitleId = it },
+                                            )
+                                            HeroInlinePanel.MEDIA_INFO -> InlineMediaInfoPanel(item = item)
+                                        }
+                                    }
+                                }
                             }
-                            LuneGlassButton(
-                                text = "Subtitles: $subLabel",
-                                onClick = {
-                                    val options = listOf(PlaybackLaunchRequest.SUBTITLES_OFF_ID) +
-                                        item.subtitles.map { it.index.toString() }
-                                    val idx = options.indexOf(selectedSubtitleId ?: PlaybackLaunchRequest.SUBTITLES_OFF_ID)
-                                    selectedSubtitleId = options[(idx + 1) % options.size]
-                                },
-                            )
                         }
                     }
                 }
@@ -487,7 +506,7 @@ fun ItemDetailScreen(
                             modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
                         )
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
+                            contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(item.collections, key = { it.id }) { collection ->
@@ -515,7 +534,7 @@ fun ItemDetailScreen(
                         )
                         ProvideTvScrollPivot(parentFraction = 0.06f) {
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
+                                contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(LuneSpacing.cardSpacing),
                             ) {
                                 items(seasonEpisodes, key = { it.item.id }) { ep ->
@@ -554,7 +573,7 @@ fun ItemDetailScreen(
                         )
                         ProvideTvScrollPivot(parentFraction = 0.06f) {
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
+                                contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                             ) {
                                 items(item.chapters, key = { it.index }) { ch ->
@@ -593,7 +612,7 @@ fun ItemDetailScreen(
                         )
                         ProvideTvScrollPivot(parentFraction = 0.06f) {
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
+                                contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
                                 items(item.cast.take(20), key = { "${it.name}_${it.role}" }) { person ->
@@ -623,7 +642,7 @@ fun ItemDetailScreen(
                             modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
                         )
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
+                            contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             items(item.genres) { genre ->
@@ -655,7 +674,7 @@ fun ItemDetailScreen(
                         )
                         ProvideTvScrollPivot(parentFraction = 0.06f) {
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
+                                contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(LuneSpacing.cardSpacing),
                             ) {
                                 items(similar.series, key = { it.stableId }) { s ->
@@ -682,9 +701,6 @@ fun ItemDetailScreen(
         }
     }
 
-    if (showMediaInfo) {
-        MediaInfoDialog(item = item, onDismiss = { showMediaInfo = false })
-    }
     if (showVersionPicker) {
         LuneAlert(
             title = "Select Version",
@@ -696,6 +712,7 @@ fun ItemDetailScreen(
                     if (version.id != currentItemId) {
                         selectedAudioIdx = null
                         selectedSubtitleId = null
+                        expandedPanel = null
                         currentItemId = version.id
                     }
                 }
@@ -704,59 +721,172 @@ fun ItemDetailScreen(
     }
 }
 
+/** Inline Audio & Subtitles picker panel matching lune-apple's `InlineTracksPanel`. */
 @Composable
-private fun MediaInfoDialog(
-    item: MediaItemDetailDTO,
-    onDismiss: () -> Unit,
+private fun InlineTracksPanel(
+    audioTracks: List<AudioTrackDTO>,
+    subtitles: List<SubtitleStreamDTO>,
+    selectedAudioIdx: Int?,
+    selectedSubtitleId: String?,
+    onSelectAudio: (Int) -> Unit,
+    onSelectSubtitle: (String) -> Unit,
 ) {
     val colors = LuneThemeTokens.colors
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        titleContentColor = colors.ink,
-        textContentColor = colors.inkSecondary,
-        title = { Text("Media Info", style = LuneFont.sectionTitle) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                item.container?.let { InfoRow("Container", it.uppercase()) }
-                if (item.bitrate > 0) InfoRow("Bitrate", LuneFormat.formatBitrate(item.bitrate))
-                if (item.fileSize > 0) InfoRow("Size", LuneFormat.formatFileSize(item.fileSize))
-                item.videoCodec?.let {
-                    val res = LuneFormat.formatResolution(item.videoWidth, item.videoHeight)
-                    InfoRow("Video", listOfNotNull(it.uppercase(), res, LuneFormat.formatHdr(item.videoHdr)).joinToString(" · "))
-                }
-                item.audioCodec?.let {
-                    InfoRow("Audio", listOfNotNull(it.uppercase(), LuneFormat.formatChannels(item.audioChannels)).joinToString(" · "))
-                }
-                if (item.streams.isNotEmpty()) {
-                    Text(
-                        text = "${item.streams.size} streams (${item.audioTracks.size} audio, ${item.subtitles.size} subtitles)",
-                        color = colors.inkMuted,
-                        fontSize = 12.sp,
-                    )
+    val effectiveAudio = selectedAudioIdx
+        ?: audioTracks.firstOrNull { it.isDefault == true }?.index
+        ?: audioTracks.firstOrNull()?.index
+    val isSubOff = selectedSubtitleId == PlaybackLaunchRequest.SUBTITLES_OFF_ID || selectedSubtitleId == null
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (audioTracks.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "AUDIO",
+                    color = colors.inkMuted,
+                    style = LuneFont.pill.copy(letterSpacing = 1.1.sp),
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
+                ) {
+                    items(audioTracks, key = { it.index }) { track ->
+                        val isSelected = effectiveAudio == track.index
+                        val label = buildList {
+                            LuneFormat.languageDisplayName(track.language)?.let { add(it) }
+                            add(track.codec.uppercase())
+                            LuneFormat.formatChannels(track.channels)?.let { add(it) }
+                        }.joinToString(" · ").ifEmpty { LuneFormat.audioTrackLabel(track) }
+                        LuneGlassButton(
+                            text = label,
+                            icon = if (isSelected) Icons.Filled.Check else null,
+                            active = isSelected,
+                            onClick = { onSelectAudio(track.index) },
+                        )
+                    }
                 }
             }
-        },
-        confirmButton = {
-            LunePrimaryButton(text = "Close", onClick = onDismiss)
-        },
-    )
+        }
+
+        if (subtitles.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "SUBTITLES",
+                    color = colors.inkMuted,
+                    style = LuneFont.pill.copy(letterSpacing = 1.1.sp),
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
+                ) {
+                    item(key = "sub_off") {
+                        LuneGlassButton(
+                            text = "Off",
+                            icon = if (isSubOff) Icons.Filled.Check else null,
+                            active = isSubOff,
+                            onClick = { onSelectSubtitle(PlaybackLaunchRequest.SUBTITLES_OFF_ID) },
+                        )
+                    }
+                    items(subtitles, key = { it.index }) { sub ->
+                        val isSelected = !isSubOff && selectedSubtitleId == sub.index.toString()
+                        val label = buildString {
+                            append(LuneFormat.subtitleTrackLabel(sub))
+                            if (sub.requiresBurnIn == true) append(" · Burn-in")
+                        }
+                        LuneGlassButton(
+                            text = label,
+                            icon = if (isSelected) Icons.Filled.Check else null,
+                            active = isSelected,
+                            onClick = { onSelectSubtitle(sub.index.toString()) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Inline 2-column technical spec grid matching lune-apple's `InlineMediaInfoPanel`. */
+@Composable
+private fun InlineMediaInfoPanel(item: MediaItemDetailDTO) {
+    val videoSummary = buildList {
+        LuneFormat.formatResolution(item.videoWidth, item.videoHeight)?.let { add(it) }
+        item.videoCodec?.takeIf { it.isNotBlank() }?.let { add(it.uppercase()) }
+        add(LuneFormat.formatHdr(item.videoHdr) ?: "SDR")
+    }.joinToString(" · ").ifEmpty { "—" }
+
+    val audioSummary = buildList {
+        val primary = item.audioTracks.firstOrNull { it.isDefault == true } ?: item.audioTracks.firstOrNull()
+        if (primary != null) {
+            LuneFormat.languageDisplayName(primary.language)?.let { add(it) }
+            add(primary.codec.uppercase())
+            LuneFormat.formatChannels(primary.channels)?.let { add(it) }
+            if (item.audioTracks.size > 1) add("+${item.audioTracks.size - 1}")
+        } else {
+            item.audioCodec?.takeIf { it.isNotBlank() }?.let { add(it.uppercase()) }
+            LuneFormat.formatChannels(item.audioChannels)?.let { add(it) }
+        }
+    }.joinToString(" · ").ifEmpty { "—" }
+
+    val fileSummary = buildList {
+        item.container?.takeIf { it.isNotBlank() }?.let { add(it.uppercase()) }
+        LuneFormat.formatFileSize(item.fileSize).takeIf { it.isNotEmpty() }?.let { add(it) }
+        LuneFormat.formatBitrate(item.bitrate).takeIf { it.isNotEmpty() }?.let { add(it) }
+    }.joinToString(" · ").ifEmpty { "—" }
+
+    val subtitleSummary = if (item.subtitles.isEmpty()) {
+        "None"
+    } else {
+        val langs = item.subtitles.mapNotNull { LuneFormat.languageDisplayName(it.language) }.distinct()
+        when {
+            langs.isEmpty() -> "${item.subtitles.size} tracks"
+            langs.size <= 3 -> langs.joinToString(", ")
+            else -> "${langs.take(3).joinToString(", ")} +${langs.size - 3}"
+        }
+    }
+
+    val cells = buildList {
+        add("VIDEO" to videoSummary)
+        add("AUDIO" to audioSummary)
+        add("FILE" to fileSummary)
+        add("SUBTITLES" to subtitleSummary)
+        item.edition?.trim()?.takeIf { it.isNotEmpty() }?.let { add("EDITION" to it) }
+        item.releaseGroup?.trim()?.takeIf { it.isNotEmpty() }?.let { add("RELEASE" to it) }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        cells.chunked(2).forEach { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                pair.forEach { (label, value) ->
+                    InlineSpecCell(label = label, value = value, modifier = Modifier.weight(1f))
+                }
+                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+            }
+        }
+    }
 }
 
 @Composable
-private fun InfoRow(label: String, value: String) {
+private fun InlineSpecCell(label: String, value: String, modifier: Modifier = Modifier) {
     val colors = LuneThemeTokens.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(LuneRadius.sm))
-            .background(colors.elevated)
-            .border(1.dp, colors.hairline, RoundedCornerShape(LuneRadius.sm))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(label, color = colors.inkMuted, fontSize = 13.sp)
-        Text(value, color = colors.ink, fontSize = 13.sp, style = LuneFont.tabular)
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            color = colors.inkMuted,
+            style = LuneFont.pill.copy(letterSpacing = 1.0.sp),
+            maxLines = 1,
+        )
+        Text(
+            text = value,
+            color = colors.ink,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            style = LuneFont.tabular,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

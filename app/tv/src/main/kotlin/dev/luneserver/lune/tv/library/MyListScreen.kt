@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -101,24 +103,43 @@ fun MyListScreen(
             .padding(top = 24.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = LuneSpacing.screenHorizontal),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("My List", color = colors.inkStrong, style = LuneFont.sectionTitle)
-            LuneGlassButton(
-                text = "Watchlist (${watchlistItems.size})",
-                icon = Icons.Filled.Bookmark,
-                active = selectedTab == 0,
-                onClick = { selectedTab = 0 },
-            )
-            LuneGlassButton(
-                text = "Favorites (${favoriteItems.size})",
-                icon = Icons.Filled.Favorite,
-                active = selectedTab == 1,
-                onClick = { selectedTab = 1 },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                Text("My List", color = colors.inkStrong, style = LuneFont.heroTitle)
+                if (items.isNotEmpty()) {
+                    Text(
+                        text = "Hold Select to remove",
+                        color = colors.inkMuted,
+                        style = LuneFont.cardSubtitle,
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LuneGlassButton(
+                    text = "Watchlist (${watchlistItems.size})",
+                    icon = Icons.Filled.Bookmark,
+                    active = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                )
+                LuneGlassButton(
+                    text = "Favorites (${favoriteItems.size})",
+                    icon = Icons.Filled.Favorite,
+                    active = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                )
+            }
         }
 
         if (loading && items.isEmpty()) {
@@ -139,6 +160,7 @@ fun MyListScreen(
                 contentPadding = PaddingValues(
                     start = LuneSpacing.screenHorizontal,
                     end = LuneSpacing.screenHorizontal,
+                    top = 6.dp,
                     bottom = 48.dp,
                 ),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),

@@ -16,7 +16,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -217,7 +216,7 @@ internal data class AlertAction(
     val onClick: () -> Unit,
 )
 
-/** Themed alert with any number of actions (tvOS `.alert` / `.confirmationDialog`). */
+/** TV-native themed alert dialog (stacked rows for 3+ choices so buttons never clip horizontally). */
 @Composable
 internal fun LuneAlert(
     title: String,
@@ -226,29 +225,84 @@ internal fun LuneAlert(
     onDismiss: () -> Unit,
 ) {
     val colors = LuneThemeTokens.colors
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        titleContentColor = colors.ink,
-        textContentColor = colors.inkSecondary,
-        title = { androidx.compose.material3.Text(title) },
-        text = message?.let { { androidx.compose.material3.Text(it) } },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                actions.forEach { action ->
-                    if (action.primary) {
-                        dev.luneserver.lune.core.ui.components.LunePrimaryButton(text = action.label, onClick = action.onClick)
-                    } else {
-                        LuneGlassButton(
-                            text = action.label,
+    val shape = RoundedCornerShape(LuneRadius.lg)
+    val initialFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val primaryIdx = actions.indexOfFirst { it.primary }.takeIf { it >= 0 } ?: 0
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 320.dp, max = 440.dp)
+                .clip(shape)
+                .background(colors.surface)
+                .border(1.dp, colors.hairline, shape)
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = title,
+                color = colors.inkStrong,
+                style = LuneFont.sectionTitle,
+            )
+            if (!message.isNullOrBlank()) {
+                Text(
+                    text = message,
+                    color = colors.inkSecondary,
+                    style = LuneFont.body,
+                )
+            }
+            if (actions.size <= 2) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                ) {
+                    actions.forEachIndexed { idx, action ->
+                        val focusMod = if (idx == primaryIdx) Modifier.focusRequester(initialFocus) else Modifier
+                        if (action.primary) {
+                            dev.luneserver.lune.core.ui.components.LunePrimaryButton(
+                                text = action.label,
+                                onClick = action.onClick,
+                                modifier = focusMod,
+                            )
+                        } else {
+                            LuneGlassButton(
+                                text = action.label,
+                                onClick = action.onClick,
+                                tintOverride = if (action.destructive) colors.danger else null,
+                                modifier = focusMod,
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    actions.forEachIndexed { idx, action ->
+                        FormActionRow(
+                            title = action.label,
                             onClick = action.onClick,
-                            tintOverride = if (action.destructive) colors.danger else null,
+                            emphasized = action.primary,
+                            titleColor = if (action.destructive) colors.danger else null,
+                            icon = if (action.primary) androidx.compose.material.icons.Icons.Filled.Check else null,
+                            iconTint = colors.tone,
+                            modifier = if (idx == primaryIdx) Modifier.focusRequester(initialFocus) else Modifier,
                         )
                     }
                 }
             }
-        },
-    )
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(50)
+        runCatching { initialFocus.requestFocus() }
+    }
 }
 
 /** One choice in a [LunePickerDialog]. */
@@ -265,15 +319,17 @@ internal fun LunePickerDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = LuneThemeTokens.colors
+    val shape = RoundedCornerShape(LuneRadius.lg)
     val initialIndex = options.indexOfFirst { it.selected }.coerceAtLeast(0)
     val listState = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (initialIndex - 2).coerceAtLeast(0))
     val selectedFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
-                .widthIn(max = 360.dp)
-                .clip(RoundedCornerShape(LuneRadius.lg))
+                .widthIn(min = 300.dp, max = 380.dp)
+                .clip(shape)
                 .background(colors.surface)
+                .border(1.dp, colors.hairline, shape)
                 .padding(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -299,7 +355,7 @@ internal fun LunePickerDialog(
                         },
                         modifier = if (index == initialIndex) Modifier.focusRequester(selectedFocus) else Modifier,
                         icon = if (option.selected) androidx.compose.material.icons.Icons.Filled.Check else null,
-                        iconTint = colors.accent,
+                        iconTint = colors.tone,
                         showChevron = false,
                     )
                 }

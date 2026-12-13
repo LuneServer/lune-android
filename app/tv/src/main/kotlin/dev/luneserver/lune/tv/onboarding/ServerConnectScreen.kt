@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
@@ -97,12 +98,18 @@ fun ServerConnectScreen(
                 style = LuneFont.body,
             )
 
+            var urlFocused by remember { mutableStateOf(false) }
+            val inputShape = RoundedCornerShape(LuneRadius.md)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(LuneRadius.md))
-                    .background(colors.elevated)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(LuneRadius.md))
+                    .clip(inputShape)
+                    .background(if (urlFocused) colors.tone.copy(alpha = 0.08f) else colors.elevated)
+                    .border(
+                        width = if (urlFocused) 2.dp else 1.dp,
+                        color = if (urlFocused) colors.tone else colors.hairline,
+                        shape = inputShape,
+                    )
                     .padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
                 BasicTextField(
@@ -110,13 +117,15 @@ fun ServerConnectScreen(
                     onValueChange = { urlInput = it },
                     singleLine = true,
                     textStyle = TextStyle(color = colors.ink, fontSize = 15.sp),
-                    cursorBrush = SolidColor(colors.accent),
+                    cursorBrush = SolidColor(colors.tone),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Go,
                     ),
                     keyboardActions = KeyboardActions(onGo = { submit() }),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { urlFocused = it.isFocused },
                 )
             }
 

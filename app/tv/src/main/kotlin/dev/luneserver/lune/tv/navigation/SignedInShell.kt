@@ -1,14 +1,14 @@
 package dev.luneserver.lune.tv.navigation
 
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material.icons.outlined.Notifications
-import dev.luneserver.lune.tv.DeepLink
-import dev.luneserver.lune.tv.watchnext.WatchNextSync
+import android.os.Build
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,39 +27,66 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.LocalMovies
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.LocalMovies
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -69,18 +96,34 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Glow
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import dev.luneserver.lune.core.network.auth.AuthSession
 import dev.luneserver.lune.core.network.auth.AuthState
+import dev.luneserver.lune.core.network.client.eventStream
 import dev.luneserver.lune.core.network.models.LibraryDTO
+import dev.luneserver.lune.core.network.models.ServerEvent
+import dev.luneserver.lune.core.network.models.TogetherCode
+import dev.luneserver.lune.core.network.models.TogetherInvite
+import dev.luneserver.lune.core.network.models.TogetherPlaybackState
+import dev.luneserver.lune.core.network.models.TogetherRoomResponse
 import dev.luneserver.lune.core.ui.brand.LuneLockup
+import dev.luneserver.lune.core.ui.components.LocalActiveRatingSources
 import dev.luneserver.lune.core.ui.tokens.LuneRadius
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 import dev.luneserver.lune.tv.AppContainer
+import dev.luneserver.lune.tv.DeepLink
+import dev.luneserver.lune.tv.collections.CollectionDetailScreen
+import dev.luneserver.lune.tv.collections.CollectionsScreen
+import dev.luneserver.lune.tv.common.AlertAction
+import dev.luneserver.lune.tv.common.LuneAlert
 import dev.luneserver.lune.tv.detail.ItemDetailScreen
 import dev.luneserver.lune.tv.detail.SeriesDetailScreen
 import dev.luneserver.lune.tv.home.HomeScreen
@@ -89,36 +132,17 @@ import dev.luneserver.lune.tv.library.LibraryBrowseScreen
 import dev.luneserver.lune.tv.library.MyListScreen
 import dev.luneserver.lune.tv.library.RecentLibraryScreen
 import dev.luneserver.lune.tv.library.SearchScreen
-import dev.luneserver.lune.tv.player.LunePlayerScreen
-import dev.luneserver.lune.tv.requests.RequestsScreen
-import dev.luneserver.lune.tv.settings.SettingsScreen
-import kotlinx.coroutines.delay
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
-import dev.luneserver.lune.core.network.client.eventStream
-import dev.luneserver.lune.core.network.models.ServerEvent
-import dev.luneserver.lune.core.network.models.TogetherCode
-import dev.luneserver.lune.core.network.models.TogetherInvite
-import dev.luneserver.lune.core.network.models.TogetherPlaybackState
-import dev.luneserver.lune.core.network.models.TogetherRoomResponse
-import dev.luneserver.lune.core.ui.components.LocalActiveRatingSources
-import dev.luneserver.lune.tv.collections.CollectionDetailScreen
-import dev.luneserver.lune.tv.collections.CollectionsScreen
-import dev.luneserver.lune.tv.common.AlertAction
-import dev.luneserver.lune.tv.common.LuneAlert
 import dev.luneserver.lune.tv.notifications.NotificationRoute
 import dev.luneserver.lune.tv.notifications.NotificationsFormat
 import dev.luneserver.lune.tv.notifications.NotificationsScreen
+import dev.luneserver.lune.tv.player.LunePlayerScreen
 import dev.luneserver.lune.tv.profiles.ProfileAvatar
 import dev.luneserver.lune.tv.profiles.ProfilesScreen
+import dev.luneserver.lune.tv.requests.RequestsScreen
+import dev.luneserver.lune.tv.settings.SettingsScreen
 import dev.luneserver.lune.tv.together.WatchTogetherCoordinator
+import dev.luneserver.lune.tv.watchnext.WatchNextSync
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -322,11 +346,29 @@ fun SignedInShell(
             .background(colors.canvas),
     ) {
         val currentDestination = backStack.lastOrNull()
+        val contentScale by animateFloatAsState(
+            targetValue = if (sidebarOpen) 0.985f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+            label = "shellContentScale",
+        )
+        val contentBlur by animateDpAsState(
+            targetValue = if (sidebarOpen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 14.dp else 0.dp,
+            animationSpec = tween(220),
+            label = "shellContentBlur",
+        )
 
         // ── 100% Full-Bleed Content (zero permanent sidebar rail) ────────────
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = contentScale
+                    scaleY = contentScale
+                }
+                .then(if (contentBlur > 0.dp) Modifier.blur(contentBlur) else Modifier)
                 .focusRequester(contentFocusRequester)
                 .focusGroup()
                 .onPreviewKeyEvent { ev ->
@@ -442,36 +484,101 @@ fun SignedInShell(
             }
         }
 
-        // ── Dim Scrim behind floating sidebar ────────────────────────────────
+        // ── Quiet Left-Edge Handle (cues "press Left for navigation" on root tabs) ──
+        AnimatedVisibility(
+            visible = !sidebarOpen && activePlayback == null && currentDestination == null,
+            enter = fadeIn(tween(240)),
+            exit = fadeOut(tween(120)),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(colors.tone.copy(alpha = 0.22f)),
+            )
+        }
+
+        // ── Directional Gradient Scrim behind floating frosted sidebar ───────
         AnimatedVisibility(
             visible = sidebarOpen,
-            enter = fadeIn(tween(180)),
+            enter = fadeIn(tween(200)),
             exit = fadeOut(tween(160)),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xFF09090B).copy(alpha = 0.58f)),
+                    .background(
+                        Brush.horizontalGradient(
+                            0.00f to Color(0xFF09090B).copy(alpha = if (colors.isDark) 0.78f else 0.34f),
+                            0.38f to Color(0xFF09090B).copy(alpha = if (colors.isDark) 0.46f else 0.20f),
+                            1.00f to Color(0xFF09090B).copy(alpha = if (colors.isDark) 0.20f else 0.08f),
+                        )
+                    ),
             )
         }
 
-        // ── Apple TV-Style Floating Rounded Sidebar Drawer ───────────────────
+        // ── Frosted Floating Rounded Sidebar Drawer ──────────────────────────
         AnimatedVisibility(
             visible = sidebarOpen,
-            enter = slideInHorizontally(tween(200)) { -it } + fadeIn(tween(180)),
+            enter = slideInHorizontally(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            ) { -it } + fadeIn(tween(180)),
             exit = slideOutHorizontally(tween(170)) { -it } + fadeOut(tween(150)),
         ) {
-            val drawerShape = RoundedCornerShape(20.dp)
+            val drawerShape = RoundedCornerShape(24.dp)
+            val drawerFill = if (colors.isDark) {
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xFF1C1C22).copy(alpha = 0.86f),
+                        Color(0xFF111115).copy(alpha = 0.92f),
+                    )
+                )
+            } else {
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xFFFFFFFF).copy(alpha = 0.90f),
+                        Color(0xFFF2F2F7).copy(alpha = 0.94f),
+                    )
+                )
+            }
+            val drawerBorder = if (colors.isDark) {
+                Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.18f),
+                        Color.White.copy(alpha = 0.05f),
+                    )
+                )
+            } else {
+                Brush.verticalGradient(
+                    listOf(
+                        Color.Black.copy(alpha = 0.12f),
+                        Color.Black.copy(alpha = 0.04f),
+                    )
+                )
+            }
+
             Column(
                 modifier = Modifier
                     .padding(start = 18.dp, top = 18.dp, bottom = 18.dp)
-                    .width(242.dp)
+                    .width(248.dp)
                     .fillMaxHeight()
-                    .shadow(24.dp, drawerShape)
+                    .shadow(
+                        elevation = 28.dp,
+                        shape = drawerShape,
+                        ambientColor = Color.Black.copy(alpha = 0.6f),
+                        spotColor = Color.Black.copy(alpha = 0.6f),
+                    )
                     .clip(drawerShape)
-                    .background(colors.surface.copy(alpha = 0.96f))
-                    .border(1.dp, colors.hairline.copy(alpha = 0.85f), drawerShape)
-                    .padding(horizontal = 14.dp, vertical = 20.dp)
+                    .background(drawerFill)
+                    .border(1.dp, drawerBorder, drawerShape)
+                    .padding(vertical = 20.dp)
                     .focusGroup()
                     .onPreviewKeyEvent { ev ->
                         if (ev.type == KeyEventType.KeyDown &&
@@ -493,23 +600,56 @@ fun SignedInShell(
             ) {
                 LuneLockup(
                     markSize = 24.dp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 26.dp, vertical = 4.dp),
                 )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                SidebarHairlineDivider(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp))
 
                 fun isSelected(tab: NavTab) = currentDestination == null && selectedTab == tab
 
                 // lune-apple tvOS order: Home, Search, My List · Libraries (+ Collections) · Discover (Requests)
+                // Horizontal padding lives *inside* verticalScroll so 1.03x focused pills and their
+                // focus glow never clip against the scroll viewport or offscreen fade layer.
+                val navScrollState = rememberScrollState()
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .verticalScroll(rememberScrollState()),
+                        .fillMaxWidth()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            val fadePx = 20.dp.toPx()
+                            if (navScrollState.canScrollBackward) {
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to Color.Transparent,
+                                        1f to Color.Black,
+                                        startY = 0f,
+                                        endY = fadePx,
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                            if (navScrollState.canScrollForward) {
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to Color.Black,
+                                        1f to Color.Transparent,
+                                        startY = size.height - fadePx,
+                                        endY = size.height,
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                        }
+                        .verticalScroll(navScrollState)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     SidebarNavItem(
                         label = "Home",
                         icon = Icons.Filled.Home,
+                        unselectedIcon = Icons.Outlined.Home,
                         selected = isSelected(NavTab.Home),
                         modifier = Modifier.focusRequester(requesterFor(NavTab.Home)),
                         onClick = { onPickTab(NavTab.Home) },
@@ -517,6 +657,7 @@ fun SignedInShell(
                     SidebarNavItem(
                         label = "Search",
                         icon = Icons.Filled.Search,
+                        unselectedIcon = Icons.Outlined.Search,
                         selected = isSelected(NavTab.Search),
                         modifier = Modifier.focusRequester(requesterFor(NavTab.Search)),
                         onClick = { onPickTab(NavTab.Search) },
@@ -524,6 +665,7 @@ fun SignedInShell(
                     SidebarNavItem(
                         label = "My List",
                         icon = Icons.Filled.Bookmark,
+                        unselectedIcon = Icons.Outlined.BookmarkBorder,
                         selected = isSelected(NavTab.MyList),
                         modifier = Modifier.focusRequester(requesterFor(NavTab.MyList)),
                         onClick = { onPickTab(NavTab.MyList) },
@@ -535,7 +677,8 @@ fun SignedInShell(
                             val tab = NavTab.Library(lib.id, lib.name, lib.kind)
                             SidebarNavItem(
                                 label = lib.name,
-                                icon = libraryIcon(lib.kind),
+                                icon = libraryIcon(lib.kind, filled = true),
+                                unselectedIcon = libraryIcon(lib.kind, filled = false),
                                 selected = isSelected(tab),
                                 modifier = Modifier.focusRequester(requesterFor(tab)),
                                 onClick = { onPickTab(tab) },
@@ -545,6 +688,7 @@ fun SignedInShell(
                             SidebarNavItem(
                                 label = "Collections",
                                 icon = Icons.Filled.GridView,
+                                unselectedIcon = Icons.Outlined.GridView,
                                 selected = isSelected(NavTab.Collections),
                                 modifier = Modifier.focusRequester(requesterFor(NavTab.Collections)),
                                 onClick = { onPickTab(NavTab.Collections) },
@@ -557,6 +701,7 @@ fun SignedInShell(
                         SidebarNavItem(
                             label = "Requests",
                             icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                            unselectedIcon = Icons.AutoMirrored.Outlined.PlaylistAdd,
                             selected = isSelected(NavTab.Requests),
                             modifier = Modifier.focusRequester(requesterFor(NavTab.Requests)),
                             onClick = { onPickTab(NavTab.Requests) },
@@ -564,20 +709,18 @@ fun SignedInShell(
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp, horizontal = 8.dp)
-                        .height(1.dp)
-                        .background(colors.hairline.copy(alpha = 0.65f)),
-                )
+                SidebarHairlineDivider(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
 
-                // Footer, matching tvOS: Settings, then the active profile with the Notifications
-                // bell beside it (when notifications are enabled).
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Footer, matching tvOS: Settings, then the active profile pill with the circular
+                // Notifications bell beside it (when notifications are enabled).
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     SidebarNavItem(
                         label = "Settings",
                         icon = Icons.Filled.Settings,
+                        unselectedIcon = Icons.Outlined.Settings,
                         selected = isSelected(NavTab.Settings),
                         modifier = Modifier.focusRequester(requesterFor(NavTab.Settings)),
                         onClick = { onPickTab(NavTab.Settings) },
@@ -585,7 +728,7 @@ fun SignedInShell(
                     val activeUser = authSession.currentUser ?: user
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         SidebarNavItem(
                             label = activeUser.displayName,
@@ -661,12 +804,31 @@ fun SignedInShell(
 
 private const val LIVE_EVENT_REFRESH_INTERVAL_MS = 2_000L
 
-private fun libraryIcon(kind: String): ImageVector = when (kind.lowercase()) {
-    "movies" -> Icons.Filled.LocalMovies
-    "shows" -> Icons.Filled.LiveTv
-    "anime" -> Icons.Filled.AutoAwesome
-    "music" -> Icons.Filled.MusicNote
-    else -> Icons.Filled.Folder
+private fun libraryIcon(kind: String, filled: Boolean): ImageVector = when (kind.lowercase()) {
+    "movies" -> if (filled) Icons.Filled.LocalMovies else Icons.Outlined.LocalMovies
+    "shows" -> if (filled) Icons.Filled.LiveTv else Icons.Outlined.LiveTv
+    "anime" -> if (filled) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
+    "music" -> if (filled) Icons.Filled.MusicNote else Icons.Outlined.MusicNote
+    else -> if (filled) Icons.Filled.Folder else Icons.Outlined.Folder
+}
+
+@Composable
+private fun SidebarHairlineDivider(modifier: Modifier = Modifier) {
+    val colors = LuneThemeTokens.colors
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(1.dp)
+            .background(
+                Brush.horizontalGradient(
+                    listOf(
+                        Color.Transparent,
+                        colors.tone.copy(alpha = if (colors.isDark) 0.14f else 0.12f),
+                        Color.Transparent,
+                    )
+                )
+            ),
+    )
 }
 
 @Composable
@@ -678,11 +840,11 @@ private fun SidebarSectionHeader(title: String) {
         fontSize = 10.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 1.2.sp,
-        modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 4.dp),
+        modifier = Modifier.padding(start = 14.dp, top = 14.dp, bottom = 4.dp),
     )
 }
 
-/** The sidebar footer's Notifications bell (tvOS `SidebarFooter`), with an unread count badge. */
+/** The sidebar footer's circular Notifications bell (tvOS `SidebarFooter`), with an unread count badge. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun SidebarBellButton(
@@ -695,7 +857,7 @@ private fun SidebarBellButton(
     var isFocused by remember { mutableStateOf(false) }
     val focusedBg = if (colors.isDark) colors.accent else colors.inkStrong
     val focusedFg = if (colors.isDark) colors.onAccent else colors.surface
-    val idleBg = if (selected) colors.tone.copy(alpha = 0.10f) else Color.Transparent
+    val idleBg = if (selected) colors.tone.copy(alpha = 0.12f) else Color.Transparent
     val idleFg = if (selected) colors.inkStrong else colors.inkSecondary
     val label = if (unreadCount > 0) "Notifications, $unreadCount unread" else "Notifications"
 
@@ -704,8 +866,11 @@ private fun SidebarBellButton(
         modifier = modifier
             .size(42.dp)
             .onFocusChanged { isFocused = it.isFocused },
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(LuneRadius.md)),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+        shape = ClickableSurfaceDefaults.shape(CircleShape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.07f),
+        glow = ClickableSurfaceDefaults.glow(
+            focusedGlow = Glow(elevationColor = colors.tone.copy(alpha = 0.18f), elevation = 10.dp),
+        ),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = idleBg,
             contentColor = idleFg,
@@ -717,16 +882,16 @@ private fun SidebarBellButton(
     ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(
-                imageVector = Icons.Outlined.Notifications,
+                imageVector = if (selected || isFocused) Icons.Filled.Notifications else Icons.Outlined.Notifications,
                 contentDescription = label,
                 tint = if (isFocused) focusedFg else idleFg,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(19.dp),
             )
             if (unreadCount > 0) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 4.dp, end = 3.dp)
+                        .padding(top = 4.dp, end = 4.dp)
                         .heightIn(min = 14.dp)
                         .widthIn(min = 14.dp)
                         .clip(RoundedCornerShape(999.dp))
@@ -755,6 +920,7 @@ private fun SidebarNavItem(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    unselectedIcon: ImageVector? = icon,
     badge: String? = null,
     leading: (@Composable () -> Unit)? = null,
 ) {
@@ -763,9 +929,10 @@ private fun SidebarNavItem(
 
     val focusedBg = if (colors.isDark) colors.accent else colors.inkStrong
     val focusedFg = if (colors.isDark) colors.onAccent else colors.surface
-    val idleBg = if (selected) colors.tone.copy(alpha = 0.10f) else Color.Transparent
+    val idleBg = if (selected) colors.tone.copy(alpha = 0.12f) else Color.Transparent
     val idleFg = if (selected) colors.inkStrong else colors.inkSecondary
     val fgColor = if (isFocused) focusedFg else idleFg
+    val displayIcon = if (selected || isFocused) icon else (unselectedIcon ?: icon)
 
     Surface(
         onClick = onClick,
@@ -773,8 +940,11 @@ private fun SidebarNavItem(
             .fillMaxWidth()
             .height(42.dp)
             .onFocusChanged { isFocused = it.isFocused },
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(LuneRadius.md)),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(LuneRadius.pill)),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        glow = ClickableSurfaceDefaults.glow(
+            focusedGlow = Glow(elevationColor = colors.tone.copy(alpha = 0.16f), elevation = 10.dp),
+        ),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = idleBg,
             contentColor = idleFg,
@@ -787,25 +957,15 @@ private fun SidebarNavItem(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Start,
         ) {
-            if (selected && !isFocused) {
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .height(16.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(colors.inkStrong),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-            }
             if (leading != null) {
                 leading()
-            } else if (icon != null) {
+            } else if (displayIcon != null) {
                 Icon(
-                    imageVector = icon,
+                    imageVector = displayIcon,
                     contentDescription = label,
                     tint = fgColor,
                     modifier = Modifier.size(19.dp),

@@ -14,6 +14,11 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Sell
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,6 +46,8 @@ import dev.luneserver.lune.core.ui.format.LuneFormat
 import dev.luneserver.lune.core.ui.tokens.LuneFont
 import dev.luneserver.lune.core.ui.tokens.LuneSpacing
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
+import dev.luneserver.lune.tv.common.LunePickerDialog
+import dev.luneserver.lune.tv.common.PickerOption
 import dev.luneserver.lune.tv.navigation.AppDestination
 import dev.luneserver.lune.tv.navigation.AppRouter
 import kotlinx.coroutines.async
@@ -63,6 +70,8 @@ private val SORT_OPTIONS = listOf(
     "rating" to "Rating",
 )
 
+private enum class LibraryFilterPicker { SORT, GENRE, YEAR }
+
 @Composable
 fun LibraryBrowseScreen(
     authSession: AuthSession,
@@ -83,6 +92,7 @@ fun LibraryBrowseScreen(
     var selectedYear by remember(libraryId) { mutableStateOf<Int?>(null) }
     var watchedFilter by remember(libraryId) { mutableStateOf<String?>(null) } // null, "unwatched", "watched"
     var favoritesOnly by remember(libraryId) { mutableStateOf(false) }
+    var activePicker by remember(libraryId) { mutableStateOf<LibraryFilterPicker?>(null) }
 
     var cards by remember(libraryId) { mutableStateOf<List<BrowseCard>>(emptyList()) }
     var loading by remember(libraryId) { mutableStateOf(true) }
@@ -196,7 +206,7 @@ fun LibraryBrowseScreen(
             Text(
                 text = libraryName,
                 color = colors.inkStrong,
-                style = LuneFont.sectionTitle,
+                style = LuneFont.heroTitle,
                 modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
             )
 
@@ -207,7 +217,9 @@ fun LibraryBrowseScreen(
                 item {
                     LuneGlassButton(
                         text = "Sort: ${SORT_OPTIONS[sortIndex].second}",
-                        onClick = { sortIndex = (sortIndex + 1) % SORT_OPTIONS.size },
+                        icon = Icons.AutoMirrored.Filled.Sort,
+                        active = sortIndex != 0,
+                        onClick = { activePicker = LibraryFilterPicker.SORT },
                     )
                 }
                 item {
@@ -240,35 +252,28 @@ fun LibraryBrowseScreen(
                 if (facets.genres.isNotEmpty()) {
                     item {
                         LuneGlassButton(
-                            text = selectedGenre ?: "All Genres",
+                            text = selectedGenre ?: "Genre",
+                            icon = Icons.Filled.Sell,
                             active = selectedGenre != null,
-                            onClick = {
-                                val idx = facets.genres.indexOf(selectedGenre)
-                                selectedGenre = if (idx < 0) facets.genres.first()
-                                else if (idx + 1 < facets.genres.size) facets.genres[idx + 1]
-                                else null
-                            },
+                            onClick = { activePicker = LibraryFilterPicker.GENRE },
                         )
                     }
                 }
                 if (facets.years.isNotEmpty()) {
                     item {
                         LuneGlassButton(
-                            text = selectedYear?.toString() ?: "All Years",
+                            text = selectedYear?.toString() ?: "Year",
+                            icon = Icons.Filled.CalendarMonth,
                             active = selectedYear != null,
-                            onClick = {
-                                val idx = facets.years.indexOf(selectedYear)
-                                selectedYear = if (idx < 0) facets.years.first()
-                                else if (idx + 1 < facets.years.size) facets.years[idx + 1]
-                                else null
-                            },
+                            onClick = { activePicker = LibraryFilterPicker.YEAR },
                         )
                     }
                 }
                 if (selectedGenre != null || selectedYear != null || watchedFilter != null || favoritesOnly) {
                     item {
                         LuneGlassButton(
-                            text = "Clear Filters",
+                            text = "Clear",
+                            icon = Icons.Filled.Close,
                             onClick = {
                                 selectedGenre = null
                                 selectedYear = null
@@ -351,5 +356,36 @@ fun LibraryBrowseScreen(
                 }
             }
         }
+    }
+
+    when (activePicker) {
+        LibraryFilterPicker.SORT -> LunePickerDialog(
+            title = "Sort By",
+            options = SORT_OPTIONS.mapIndexed { idx, (_, label) ->
+                PickerOption(label = label, selected = idx == sortIndex) { sortIndex = idx }
+            },
+            onDismiss = { activePicker = null },
+        )
+        LibraryFilterPicker.GENRE -> LunePickerDialog(
+            title = "Genre",
+            options = buildList {
+                add(PickerOption(label = "All Genres", selected = selectedGenre == null) { selectedGenre = null })
+                facets.genres.forEach { genre ->
+                    add(PickerOption(label = genre, selected = selectedGenre == genre) { selectedGenre = genre })
+                }
+            },
+            onDismiss = { activePicker = null },
+        )
+        LibraryFilterPicker.YEAR -> LunePickerDialog(
+            title = "Year",
+            options = buildList {
+                add(PickerOption(label = "All Years", selected = selectedYear == null) { selectedYear = null })
+                facets.years.forEach { year ->
+                    add(PickerOption(label = year.toString(), selected = selectedYear == year) { selectedYear = year })
+                }
+            },
+            onDismiss = { activePicker = null },
+        )
+        null -> Unit
     }
 }

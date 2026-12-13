@@ -12,10 +12,16 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -35,14 +41,25 @@ internal fun TvInputField(
     modifier: Modifier = Modifier,
 ) {
     val colors = LuneThemeTokens.colors
+    var isFocused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(LuneRadius.md)
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(text = label, color = colors.inkSecondary, fontSize = 12.sp)
+        Text(
+            text = label,
+            color = if (isFocused) colors.inkStrong else colors.inkSecondary,
+            fontSize = 12.sp,
+            fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Normal,
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(LuneRadius.md))
-                .background(colors.elevated)
-                .border(1.dp, colors.hairline, RoundedCornerShape(LuneRadius.md))
+                .clip(shape)
+                .background(if (isFocused) colors.tone.copy(alpha = 0.08f) else colors.elevated)
+                .border(
+                    width = if (isFocused) 2.dp else 1.dp,
+                    color = if (isFocused) colors.tone else colors.hairline,
+                    shape = shape,
+                )
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
             BasicTextField(
@@ -50,10 +67,12 @@ internal fun TvInputField(
                 onValueChange = onValueChange,
                 singleLine = true,
                 textStyle = TextStyle(color = colors.ink, fontSize = 14.sp),
-                cursorBrush = SolidColor(colors.accent),
+                cursorBrush = SolidColor(colors.tone),
                 visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
                 keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { isFocused = it.isFocused },
             )
         }
     }

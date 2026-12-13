@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
@@ -106,18 +107,28 @@ fun SearchScreen(
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         // Search Input Bar
+        var searchFocused by remember { mutableStateOf(false) }
+        val barShape = RoundedCornerShape(LuneRadius.pill)
         Row(
             modifier = Modifier
                 .padding(horizontal = LuneSpacing.screenHorizontal)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(LuneRadius.pill))
-                .background(colors.surface)
-                .border(1.dp, colors.hairline, RoundedCornerShape(LuneRadius.pill))
+                .clip(barShape)
+                .background(if (searchFocused) colors.elevated else colors.surface)
+                .border(
+                    width = if (searchFocused) 2.dp else 1.dp,
+                    color = if (searchFocused) colors.tone else colors.hairline,
+                    shape = barShape,
+                )
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(Icons.Filled.Search, contentDescription = null, tint = colors.inkSecondary)
+            Icon(
+                Icons.Filled.Search,
+                contentDescription = null,
+                tint = if (searchFocused) colors.inkStrong else colors.inkSecondary,
+            )
             Box(modifier = Modifier.weight(1f)) {
                 if (query.isEmpty()) {
                     Text("Search movies, series, episodes, cast…", color = colors.inkMuted, fontSize = 15.sp)
@@ -127,8 +138,10 @@ fun SearchScreen(
                     onValueChange = { query = it },
                     singleLine = true,
                     textStyle = TextStyle(color = colors.ink, fontSize = 15.sp),
-                    cursorBrush = SolidColor(colors.accent),
-                    modifier = Modifier.fillMaxWidth(),
+                    cursorBrush = SolidColor(colors.tone),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { searchFocused = it.isFocused },
                 )
             }
             if (query.isNotEmpty()) {
@@ -186,7 +199,7 @@ fun SearchScreen(
                                 modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
                             )
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
+                                contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(LuneSpacing.cardSpacing),
                             ) {
                                 items(seriesResults, key = { it.stableId }) { s ->
@@ -213,7 +226,7 @@ fun SearchScreen(
                                 modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
                             )
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal),
+                                contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(LuneSpacing.cardSpacing),
                             ) {
                                 items(itemResults, key = { it.id }) { item ->

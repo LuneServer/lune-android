@@ -66,7 +66,7 @@ fun LunePrimaryButton(
         scale = ButtonDefaults.scale(focusedScale = 1.06f),
         border = ButtonDefaults.border(
             focusedBorder = Border(
-                border = BorderStroke(2.dp, colors.accent),
+                border = BorderStroke(2.dp, colors.tone),
                 inset = (-3).dp,
             ),
         ),
