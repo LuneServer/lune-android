@@ -300,41 +300,96 @@ fun LunePillBadge(
     }
 }
 
+/** The left-to-right fade behind a hero's title lockup (lune-apple `LuneHeroScrim.LeftScrim`). */
+enum class LuneLeftScrim {
+    /** No left fade. */
+    NONE,
+
+    /** Heavy fade for the Home hero, whose title, overview and buttons sit over the artwork. */
+    STANDARD,
+
+    /**
+     * Lighter fade for item, series and collection pages, matching lune-web's
+     * `.lune-scrim-left-soft`: no solid band at the edge and clear by 60%, since their text overlaps
+     * only the lower part of the backdrop, which the bottom fade already covers.
+     */
+    SOFT,
+}
+
 /**
- * Eased multi-stop scrim fading backdrop artwork smoothly into the canvas on the left and bottom.
+ * Cinema-first scrim over full-bleed hero backdrops (port of lune-apple's `LuneHeroScrim`): a light
+ * base dim, a bottom fade into the canvas, the left fade behind the title lockup, and a soft top
+ * vignette.
  */
 @Composable
-fun LuneHeroScrim(modifier: Modifier = Modifier) {
+fun LuneHeroScrim(
+    modifier: Modifier = Modifier,
+    leftScrim: LuneLeftScrim = LuneLeftScrim.STANDARD,
+    includeTopVignette: Boolean = true,
+) {
     val canvas = LuneThemeTokens.colors.canvas
     Box(modifier = modifier.fillMaxSize()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0.00f to canvas.copy(alpha = 0.96f),
-                        0.28f to canvas.copy(alpha = 0.80f),
-                        0.52f to canvas.copy(alpha = 0.42f),
-                        0.76f to canvas.copy(alpha = 0.12f),
-                        1.00f to Color.Transparent,
-                    )
-                ),
-        )
+        // Subtle base dim over bright frames
+        Box(modifier = Modifier.fillMaxSize().background(canvas.copy(alpha = 0.18f)))
+
+        // Bottom-up fade that merges seamlessly into the canvas
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.00f to canvas.copy(alpha = 0.18f),
-                        0.45f to Color.Transparent,
-                        0.72f to canvas.copy(alpha = 0.55f),
-                        0.90f to canvas.copy(alpha = 0.90f),
+                        0.00f to Color.Transparent,
+                        0.30f to canvas.copy(alpha = 0.14f),
+                        0.54f to canvas.copy(alpha = 0.46f),
+                        0.74f to canvas.copy(alpha = 0.78f),
+                        0.90f to canvas.copy(alpha = 0.96f),
+                        0.96f to canvas,
                         1.00f to canvas,
                     )
                 ),
         )
+
+        // Left-to-right fade for title & metadata legibility
+        val leftStops: Array<Pair<Float, Color>>? = when (leftScrim) {
+            LuneLeftScrim.NONE -> null
+            LuneLeftScrim.STANDARD -> arrayOf(
+                0.00f to canvas.copy(alpha = 0.92f),
+                0.22f to canvas.copy(alpha = 0.76f),
+                0.42f to canvas.copy(alpha = 0.44f),
+                0.62f to canvas.copy(alpha = 0.14f),
+                0.82f to Color.Transparent,
+            )
+            LuneLeftScrim.SOFT -> SOFT_LEFT_STOPS.map { (opacity, location) -> location to canvas.copy(alpha = opacity) }
+                .toTypedArray()
+        }
+        if (leftStops != null) {
+            Box(modifier = Modifier.fillMaxSize().background(Brush.horizontalGradient(*leftStops)))
+        }
+
+        // Soft top vignette
+        if (includeTopVignette) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.00f to canvas.copy(alpha = 0.56f),
+                            0.12f to canvas.copy(alpha = 0.24f),
+                            0.26f to Color.Transparent,
+                        )
+                    ),
+            )
+        }
     }
 }
+
+/** (opacity, location) pairs for [LuneLeftScrim.SOFT]: lune-web's eased `.lune-scrim-left-soft` stops. */
+private val SOFT_LEFT_STOPS: List<Pair<Float, Float>> = listOf(
+    0.850f to 0.000f, 0.839f to 0.048f, 0.808f to 0.093f, 0.762f to 0.135f,
+    0.701f to 0.174f, 0.630f to 0.212f, 0.551f to 0.247f, 0.468f to 0.283f,
+    0.382f to 0.317f, 0.299f to 0.353f, 0.220f to 0.388f, 0.149f to 0.426f,
+    0.088f to 0.465f, 0.042f to 0.507f, 0.011f to 0.552f, 0.000f to 0.600f,
+)
 
 @Composable
 fun LuneInlineRow(

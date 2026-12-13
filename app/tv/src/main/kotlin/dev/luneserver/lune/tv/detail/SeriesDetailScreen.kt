@@ -57,6 +57,7 @@ import dev.luneserver.lune.core.ui.components.LuneArtworkImage
 import dev.luneserver.lune.core.ui.components.LuneBackdropCard
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
 import dev.luneserver.lune.core.ui.components.LuneHeroScrim
+import dev.luneserver.lune.core.ui.components.LuneLeftScrim
 import dev.luneserver.lune.core.ui.components.LuneIconButton
 import dev.luneserver.lune.core.ui.components.LunePersonPortrait
 import dev.luneserver.lune.core.ui.components.LunePillBadge
@@ -168,7 +169,7 @@ fun SeriesDetailScreen(
                         showWatermarkFallback = false,
                         modifier = Modifier.matchParentSize(),
                     )
-                    LuneHeroScrim(modifier = Modifier.matchParentSize())
+                    LuneHeroScrim(modifier = Modifier.matchParentSize(), leftScrim = LuneLeftScrim.SOFT)
 
                     Row(
                         modifier = Modifier

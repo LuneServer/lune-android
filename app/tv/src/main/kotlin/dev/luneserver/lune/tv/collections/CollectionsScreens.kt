@@ -47,6 +47,7 @@ import dev.luneserver.lune.core.network.models.PosterBadge
 import dev.luneserver.lune.core.ui.components.LuneArtworkImage
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
 import dev.luneserver.lune.core.ui.components.LuneHeroScrim
+import dev.luneserver.lune.core.ui.components.LuneLeftScrim
 import dev.luneserver.lune.core.ui.components.LunePillBadge
 import dev.luneserver.lune.core.ui.components.LunePosterCard
 import dev.luneserver.lune.core.ui.components.PosterBadgeData
@@ -249,7 +250,7 @@ private fun CollectionDetailContent(detail: CollectionDetailDTO, enabledBadges: 
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    LuneHeroScrim(modifier = Modifier.fillMaxSize())
+                    LuneHeroScrim(modifier = Modifier.fillMaxSize(), leftScrim = LuneLeftScrim.SOFT)
                 }
                 Row(
                     modifier = Modifier
