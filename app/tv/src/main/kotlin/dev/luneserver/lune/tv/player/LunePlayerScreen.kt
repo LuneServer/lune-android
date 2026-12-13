@@ -12,6 +12,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.focus.onFocusChanged
+import dev.luneserver.lune.core.ui.components.LocalLuneArtworkContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -97,6 +101,15 @@ import dev.luneserver.lune.core.ui.tokens.LuneTheme
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 import dev.luneserver.lune.tv.navigation.PlaybackLaunchRequest
 import kotlinx.coroutines.delay
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.runtime.collectAsState
+import dev.luneserver.lune.core.network.models.TogetherPlaybackState
+import dev.luneserver.lune.tv.together.WatchTogetherCoordinator
+import dev.luneserver.lune.tv.together.WatchTogetherLobbyCard
+import dev.luneserver.lune.tv.together.WatchTogetherPanel
+import dev.luneserver.lune.tv.together.WatchTogetherSession
+import dev.luneserver.lune.tv.together.WatchTogetherStatusPill
+import dev.luneserver.lune.tv.together.togetherStatusText
 import kotlinx.coroutines.launch
 
 private enum class PlayerDrawerTab(val label: String) {
@@ -119,6 +132,7 @@ fun LunePlayerScreen(
     launchRequest: PlaybackLaunchRequest,
     onPlayNext: (PlaybackLaunchRequest) -> Unit,
     onDismiss: () -> Unit,
+    together: WatchTogetherCoordinator? = null,
 ) {
     // Cinema-dark invariant: playback is always dark regardless of System/Light preference.
     LuneTheme(forceDark = true) {
@@ -154,6 +168,19 @@ fun LunePlayerScreen(
         var upNextCountdown by remember(launchRequest.itemId) { mutableStateOf<Int?>(null) }
         var upNextDismissed by remember(launchRequest.itemId) { mutableStateOf(false) }
 
+        // ── Watch Together: while in a room, the room (not this player) decides when to play and where.
+        val togetherSync = remember { ExoTogetherSync() }
+        val noSession = remember { kotlinx.coroutines.flow.MutableStateFlow<WatchTogetherSession?>(null) }
+        val membership by (together?.session ?: noSession).collectAsState()
+        val closedReason by (membership?.closedReason ?: remember { kotlinx.coroutines.flow.MutableStateFlow(null) }).collectAsState()
+        val activeTogether = membership?.takeIf { closedReason == null }
+        val noRoom = remember { kotlinx.coroutines.flow.MutableStateFlow<dev.luneserver.lune.core.network.models.TogetherRoom?>(null) }
+        val togetherRoom by (activeTogether?.room ?: noRoom).collectAsState()
+        val inviteNotice by (together?.inPlayerInviteNotice ?: remember { kotlinx.coroutines.flow.MutableStateFlow(null) }).collectAsState()
+        val isInTogetherLobby = activeTogether != null && togetherRoom?.state == TogetherPlaybackState.LOBBY
+        var showTogetherPanel by remember { mutableStateOf(false) }
+        var togetherPanelFocusInvite by remember { mutableStateOf(false) }
+
         // Build ExoPlayer with Jellyfin FFmpeg audio extension enabled
         val exoPlayer = remember(context) {
             val renderersFactory = DefaultRenderersFactory(context)
@@ -163,8 +190,31 @@ fun LunePlayerScreen(
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
                 .build()
                 .apply {
-                    playWhenReady = true
+                    // In a room the room decides when to play: mount paused and let the sync start it.
+                    playWhenReady = together?.activeSession == null
                 }
+        }
+
+        LaunchedEffect(exoPlayer) {
+            togetherSync.player = exoPlayer
+            togetherSync.onFollowItem = { itemId, startMs ->
+                onPlayNext(PlaybackLaunchRequest(itemId = itemId, startPositionMs = startMs.coerceAtLeast(0L)))
+            }
+        }
+
+        LaunchedEffect(activeTogether?.roomId) {
+            togetherSync.bind(activeTogether)
+            if (activeTogether == null) showTogetherPanel = false
+        }
+
+        LaunchedEffect(closedReason) {
+            val reason = closedReason ?: return@LaunchedEffect
+            togetherSync.handleClosed(reason)
+            together?.discardClosedSession()
+        }
+
+        LaunchedEffect(togetherRoom?.state) {
+            if (togetherRoom?.state != TogetherPlaybackState.LOBBY && showTogetherPanel && !hudVisible) showTogetherPanel = false
         }
 
         DisposableEffect(exoPlayer) {
@@ -174,6 +224,7 @@ fun LunePlayerScreen(
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    togetherSync.notePlaybackState(playbackState)
                     isBuffering = playbackState == Player.STATE_BUFFERING
                     if (playbackState == Player.STATE_ENDED) {
                         hasEnded = true
@@ -186,6 +237,9 @@ fun LunePlayerScreen(
                 val finalPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val finalDur = exoPlayer.duration.coerceAtLeast(durationMs)
                 exoPlayer.removeListener(listener)
+                // Leaving the player leaves the Watch Together room.
+                togetherSync.release()
+                together?.leaveInBackground()
                 exoPlayer.release()
                 if (activePlan != null) {
                     scope.launch {
@@ -209,6 +263,8 @@ fun LunePlayerScreen(
             errorMessage = null
             isBuffering = true
             hasEnded = false
+            togetherSync.noteItemLoading(launchRequest.itemId)
+            togetherSync.hasPlan = false
             try {
                 val loadedDetail = detail ?: authSession.client.itemDetail(launchRequest.itemId).also { detail = it }
                 if (loadedDetail.kind == "episode" && nextEpisode == null) {
@@ -265,7 +321,9 @@ fun LunePlayerScreen(
 
                 exoPlayer.setMediaItem(mediaItem, startPos)
                 exoPlayer.prepare()
-                exoPlayer.playWhenReady = true
+                exoPlayer.playWhenReady = !togetherSync.isActive
+                togetherSync.hasPlan = true
+                togetherSync.tick()
 
                 // Turn off subtitles if explicitly requested
                 if (selectedSubtitleId == PlaybackLaunchRequest.SUBTITLES_OFF_ID) {
@@ -278,6 +336,27 @@ fun LunePlayerScreen(
                 errorMessage = e.message ?: "Failed to start playback"
                 isBuffering = false
             }
+        }
+
+        /** Next episode: in a room it is everyone's, so ask the room and follow it like other members. */
+        fun playNextEpisode(next: MediaItemSummaryDTO, automatic: Boolean = false) {
+            if (togetherSync.isActive) {
+                togetherSync.requestSetItem(next.id, silent = automatic)
+            } else {
+                onPlayNext(PlaybackLaunchRequest(itemId = next.id, startPositionMs = 0L))
+            }
+        }
+
+        fun togglePlayPause() {
+            if (togetherSync.isActive) togetherSync.requestPlayPause() else exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+        }
+
+        /** A user seek; in a room it goes to everyone (or is refused in host-only rooms). */
+        fun userSeek(targetMs: Long) {
+            if (togetherSync.isActive && !togetherSync.mayControl()) return
+            val clamped = targetMs.coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+            exoPlayer.seekTo(clamped)
+            togetherSync.noteLocalSeek(clamped / 1000.0)
         }
 
         // Playhead polling, skip segment evaluation, Up Next trigger, and periodic progress sync
@@ -297,13 +376,16 @@ fun LunePlayerScreen(
                 skipState = nextSkip
 
                 val seg = nextSkip.segment
-                if (nextSkip.shouldSkipNow && seg != null) {
+                // In a room only the host auto-skips (it moves everyone); others keep the Skip pill.
+                val mayAutoSkip = togetherSync.session?.isHost ?: true
+                if (nextSkip.shouldSkipNow && seg != null && mayAutoSkip) {
                     skipTracker.markHandled(seg)
                     if (nextSkip.endsPlayback && canAdvance && nextEpisode != null) {
-                        onPlayNext(PlaybackLaunchRequest(itemId = nextEpisode!!.id, startPositionMs = 0L))
-                        return@LaunchedEffect
+                        playNextEpisode(nextEpisode!!, automatic = true)
+                        if (!togetherSync.isActive) return@LaunchedEffect
                     } else {
                         exoPlayer.seekTo(seg.endMs)
+                        togetherSync.noteLocalSeek(seg.endMs / 1000.0, immediate = true)
                     }
                 }
 
@@ -344,17 +426,56 @@ fun LunePlayerScreen(
                 val nextVal = (upNextCountdown ?: 1) - 1
                 upNextCountdown = nextVal
                 if (nextVal <= 0) {
-                    nextEpisode?.let { ep ->
-                        onPlayNext(PlaybackLaunchRequest(itemId = ep.id, startPositionMs = 0L))
-                    }
+                    nextEpisode?.let { ep -> playNextEpisode(ep, automatic = true) }
                     return@LaunchedEffect
                 }
             }
         }
 
+        // ── Scrubbing: D-pad left/right moves a target (with a trickplay preview); the seek lands on
+        // Select or once the remote goes quiet, Back cancels.
+        val trickplay = remember { TrickplayPreviewStore() }
+        val artworkContext = LocalLuneArtworkContext.current
+        LaunchedEffect(plan?.trickplay) { trickplay.configure(plan?.trickplay, context, artworkContext) }
+        var scrubTargetMs by remember { mutableStateOf<Long?>(null) }
+        var scrubNonce by remember { mutableIntStateOf(0) }
+        var scrubberFocused by remember { mutableStateOf(false) }
+
+        fun commitScrub() {
+            val target = scrubTargetMs ?: return
+            scrubTargetMs = null
+            userSeek(target)
+        }
+
+        /** Moves the scrub target; held keys (repeat count) speed it up. */
+        fun stepScrub(forward: Boolean, repeatCount: Int) {
+            if (durationMs <= 0) return
+            if (togetherSync.isActive && !togetherSync.mayControl()) {
+                togetherSync.showNotice("Only the host can seek")
+                return
+            }
+            val step = when {
+                repeatCount >= 30 -> maxOf(120_000L, durationMs / 40)
+                repeatCount >= 15 -> 60_000L
+                repeatCount >= 5 -> 30_000L
+                else -> 10_000L
+            }
+            val from = scrubTargetMs ?: exoPlayer.currentPosition
+            val target = (from + if (forward) step else -step).coerceIn(0L, durationMs)
+            scrubTargetMs = target
+            scrubNonce++
+            trickplay.prepare(target, scope)
+        }
+
+        LaunchedEffect(scrubTargetMs, scrubNonce) {
+            if (scrubTargetMs == null) return@LaunchedEffect
+            delay(SCRUB_COMMIT_DELAY_MS)
+            commitScrub()
+        }
+
         // Auto-hide HUD after 5s while playing and no drawer open
-        LaunchedEffect(hudVisible, isPlaying, activeDrawerTab, hudInteractionNonce) {
-            if (hudVisible && isPlaying && activeDrawerTab == null) {
+        LaunchedEffect(hudVisible, isPlaying, activeDrawerTab, hudInteractionNonce, scrubTargetMs) {
+            if (hudVisible && isPlaying && activeDrawerTab == null && scrubTargetMs == null) {
                 delay(5_000L)
                 hudVisible = false
             }
@@ -362,6 +483,9 @@ fun LunePlayerScreen(
 
         BackHandler {
             when {
+                scrubTargetMs != null -> scrubTargetMs = null
+                showTogetherPanel -> showTogetherPanel = false
+                isInTogetherLobby -> onDismiss()
                 upNextPhase != null && !upNextDismissed -> {
                     upNextDismissed = true
                     skipState.segment?.let { skipTracker.markHandled(it) }
@@ -384,15 +508,39 @@ fun LunePlayerScreen(
                 .focusable()
                 .onPreviewKeyEvent { ev ->
                     if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (ev.nativeKeyEvent.keyCode) {
+                    // The lobby and room panel own the remote while they are showing.
+                    if ((isInTogetherLobby || showTogetherPanel) &&
+                        ev.nativeKeyEvent.keyCode != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    ) {
+                        return@onPreviewKeyEvent false
+                    }
+                    val keyCode = ev.nativeKeyEvent.keyCode
+                    val isLeft = keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND
+                    val isRight = keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
+                    // Scrub with the HUD hidden, on the focused timeline, or while a scrub is pending.
+                    if ((isLeft || isRight) && upNextPhase == null &&
+                        (!hudVisible || scrubberFocused || scrubTargetMs != null)
+                    ) {
+                        stepScrub(forward = isRight, repeatCount = ev.nativeKeyEvent.repeatCount)
+                        revealHud()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (scrubTargetMs != null &&
+                        (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER)
+                    ) {
+                        commitScrub()
+                        revealHud()
+                        return@onPreviewKeyEvent true
+                    }
+                    when (keyCode) {
                         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
-                            exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+                            togglePlayPause()
                             revealHud()
                             true
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                             if (!hudVisible && upNextPhase == null) {
-                                exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+                                togglePlayPause()
                                 revealHud()
                                 true
                             } else {
@@ -400,25 +548,10 @@ fun LunePlayerScreen(
                                 false
                             }
                         }
-                        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                            if (!hudVisible) {
-                                exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                                revealHud()
-                                true
-                            } else {
-                                hudInteractionNonce++
-                                false
-                            }
-                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND,
                         KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                            if (!hudVisible) {
-                                exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs))
-                                revealHud()
-                                true
-                            } else {
-                                hudInteractionNonce++
-                                false
-                            }
+                            hudInteractionNonce++
+                            false
                         }
                         KeyEvent.KEYCODE_DPAD_DOWN -> {
                             if (!hudVisible) {
@@ -526,11 +659,12 @@ fun LunePlayerScreen(
                         text = label,
                         icon = Icons.Filled.SkipNext,
                         onClick = {
+                            if (togetherSync.isActive && !togetherSync.mayControl()) return@LunePrimaryButton
                             skipTracker.markHandled(activeSeg)
                             if (skipState.endsPlayback && nextEpisode != null) {
-                                onPlayNext(PlaybackLaunchRequest(itemId = nextEpisode!!.id, startPositionMs = 0L))
+                                playNextEpisode(nextEpisode!!)
                             } else {
-                                exoPlayer.seekTo(activeSeg.endMs)
+                                userSeek(activeSeg.endMs)
                             }
                         },
                     )
@@ -539,7 +673,7 @@ fun LunePlayerScreen(
 
             // ── Main Liquid-Style Dark HUD ───────────────────────────────────
             AnimatedVisibility(
-                visible = hudVisible && (upNextPhase == null || upNextDismissed),
+                visible = hudVisible && (upNextPhase == null || upNextDismissed) && !isInTogetherLobby,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize(),
@@ -607,7 +741,7 @@ fun LunePlayerScreen(
                                     text = "-10s",
                                     icon = Icons.Filled.FastRewind,
                                     onClick = {
-                                        exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                                        userSeek(exoPlayer.currentPosition - 10_000L)
                                         revealHud()
                                     },
                                 )
@@ -615,7 +749,7 @@ fun LunePlayerScreen(
                                     text = if (isPlaying) "Pause" else "Play",
                                     icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                     onClick = {
-                                        exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+                                        togglePlayPause()
                                         revealHud()
                                     },
                                 )
@@ -623,7 +757,7 @@ fun LunePlayerScreen(
                                     text = "+10s",
                                     icon = Icons.Filled.FastForward,
                                     onClick = {
-                                        exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs))
+                                        userSeek(exoPlayer.currentPosition + 10_000L)
                                         revealHud()
                                     },
                                 )
@@ -695,6 +829,21 @@ fun LunePlayerScreen(
                                     },
                                 )
 
+                                // Watch Together room panel
+                                if (activeTogether != null) {
+                                    LuneGlassButton(
+                                        text = "Together · ${togetherRoom?.members?.size ?: 1}",
+                                        icon = Icons.Filled.Groups,
+                                        active = showTogetherPanel,
+                                        onClick = {
+                                            togetherPanelFocusInvite = false
+                                            activeDrawerTab = null
+                                            showTogetherPanel = !showTogetherPanel
+                                            revealHud()
+                                        },
+                                    )
+                                }
+
                                 // Info / Chapters / Media Info drawer toggle
                                 LuneGlassButton(
                                     text = "Info",
@@ -708,23 +857,73 @@ fun LunePlayerScreen(
                             }
                         }
 
-                        // Scrubber bar with chapter markers
+                        // Scrubber bar: focusable, so left/right on it scrubs (with a trickplay preview)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val frac = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                            val shownMs = scrubTargetMs ?: positionMs
+                            val frac = if (durationMs > 0) (shownMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                            val playedFrac = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                val barWidth = maxWidth
+                                val target = scrubTargetMs
+                                if (target != null) {
+                                    val previewWidth = TRICKPLAY_THUMB_WIDTH
+                                    val x = (barWidth * frac - previewWidth / 2).coerceIn(0.dp, (barWidth - previewWidth).coerceAtLeast(0.dp))
+                                    TrickplayScrubPreview(
+                                        store = trickplay,
+                                        targetMs = target,
+                                        currentMs = positionMs,
+                                        modifier = Modifier
+                                            .width(previewWidth)
+                                            .offset(x = x)
+                                            .align(Alignment.BottomStart)
+                                            .padding(bottom = 18.dp),
+                                    )
+                                }
+                            }
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Color.White.copy(alpha = 0.25f)),
+                                    .height(14.dp)
+                                    .onFocusChanged { scrubberFocused = it.isFocused }
+                                    .focusable(),
+                                contentAlignment = Alignment.CenterStart,
                             ) {
+                                val barHeight = if (scrubberFocused || scrubTargetMs != null) 8.dp else 6.dp
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth(frac)
-                                        .height(6.dp)
+                                        .fillMaxWidth()
+                                        .height(barHeight)
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(Color.White),
-                                )
+                                        .background(Color.White.copy(alpha = 0.25f)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(playedFrac)
+                                            .height(barHeight)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color.White.copy(alpha = if (scrubTargetMs != null) 0.55f else 1f)),
+                                    )
+                                    if (scrubTargetMs != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(frac)
+                                                .height(barHeight)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(colors.accent.copy(alpha = 0.85f)),
+                                        )
+                                    }
+                                }
+                                if (scrubberFocused || scrubTargetMs != null) {
+                                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .offset(x = (maxWidth * frac - 7.dp).coerceAtLeast(0.dp))
+                                                .size(14.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(Color.White),
+                                        )
+                                    }
+                                }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -751,7 +950,7 @@ fun LunePlayerScreen(
                                 detail = detail,
                                 plan = plan,
                                 onSeekChapter = { startMs ->
-                                    exoPlayer.seekTo(startMs)
+                                    userSeek(startMs)
                                     activeDrawerTab = null
                                     revealHud()
                                 },
@@ -759,6 +958,58 @@ fun LunePlayerScreen(
                         }
                     }
                 }
+            }
+
+            // ── Watch Together: status pill, lobby, and room panel ───────────
+            val status = togetherStatusText(
+                session = activeTogether,
+                room = togetherRoom,
+                activeItemId = launchRequest.itemId,
+                countdownSeconds = togetherSync.countdownSeconds,
+                notice = togetherSync.notice,
+                inviteNotice = inviteNotice,
+            )
+            if (status != null && !isInTogetherLobby) {
+                WatchTogetherStatusPill(
+                    text = status.first,
+                    showsSpinner = status.second,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 28.dp),
+                )
+            }
+            if (isInTogetherLobby) {
+                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF09090B).copy(alpha = 0.62f)))
+            }
+            if (activeTogether != null && isInTogetherLobby && !showTogetherPanel) {
+                WatchTogetherLobbyCard(
+                    session = activeTogether,
+                    title = detail?.let { d ->
+                        if (d.kind == "episode" && !d.seriesTitle.isNullOrBlank()) "${d.seriesTitle} · ${d.title}" else d.title
+                    } ?: "Watch Together",
+                    onInvite = {
+                        togetherPanelFocusInvite = true
+                        showTogetherPanel = true
+                    },
+                    onLeave = { onDismiss() },
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+            if (activeTogether != null && showTogetherPanel && (isInTogetherLobby || hudVisible)) {
+                WatchTogetherPanel(
+                    session = activeTogether,
+                    client = authSession.client,
+                    focusInvite = togetherPanelFocusInvite,
+                    onClose = { showTogetherPanel = false },
+                    onLeave = {
+                        val wasLobby = isInTogetherLobby
+                        showTogetherPanel = false
+                        togetherSync.bind(null)
+                        together?.leaveInBackground()
+                        if (wasLobby) onDismiss()
+                    },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 32.dp, top = 24.dp, bottom = 24.dp),
+                )
             }
 
             // ── Up Next Credits Overlay ──────────────────────────────────────
@@ -813,9 +1064,7 @@ fun LunePlayerScreen(
                             LunePrimaryButton(
                                 text = "Play Next in ${upNextCountdown ?: 0}",
                                 icon = Icons.Filled.PlayArrow,
-                                onClick = {
-                                    onPlayNext(PlaybackLaunchRequest(itemId = upNextEp.id, startPositionMs = 0L))
-                                },
+                                onClick = { playNextEpisode(upNextEp) },
                             )
                             LuneGlassButton(
                                 text = "Watch Credits",
@@ -940,3 +1189,6 @@ private fun PlayerInfoDrawer(
         }
     }
 }
+
+/** How long the remote must be quiet before a scrub lands. */
+private const val SCRUB_COMMIT_DELAY_MS = 900L
