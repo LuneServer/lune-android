@@ -1,5 +1,8 @@
 package dev.luneserver.lune.tv.navigation
 
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.outlined.Notifications
 import dev.luneserver.lune.tv.DeepLink
 import dev.luneserver.lune.tv.watchnext.WatchNextSync
 import android.view.KeyEvent
@@ -94,8 +97,6 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.Lifecycle
@@ -150,6 +151,7 @@ fun SignedInShell(
 
     var libraries by remember { mutableStateOf<List<LibraryDTO>>(emptyList()) }
     var sidebarOpen by remember { mutableStateOf(false) }
+    var profileRowFocused by remember { mutableStateOf(false) }
     var tabSelectionNonce by remember { mutableIntStateOf(0) }
 
     val focusManager = LocalFocusManager.current
@@ -297,13 +299,18 @@ fun SignedInShell(
 
     // Back closes the floating sidebar first; otherwise pops detail stack;
     // on non-Home root tabs Back returns Home (matching tvOS onExitCommand).
-    BackHandler(enabled = activePlayback == null && (sidebarOpen || backStack.isNotEmpty() || selectedTab != NavTab.Home)) {
+    // Back, matching tvOS: pushed page → back one page; tab root → Home; Home → sidebar; sidebar on
+    // Home → leave the app (the handler is disabled so the system finishes the activity). Back in a
+    // sidebar opened elsewhere closes it and goes Home, so Back never loops.
+    val atHomeRoot = backStack.isEmpty() && selectedTab == NavTab.Home
+    BackHandler(enabled = activePlayback == null && !(sidebarOpen && atHomeRoot)) {
         when {
             sidebarOpen -> {
                 sidebarOpen = false
-                tabSelectionNonce++
+                backToHome()
             }
             backStack.isNotEmpty() -> router.popBack()
+            selectedTab != NavTab.Home -> backToHome()
             else -> sidebarOpen = true
         }
     }
@@ -470,8 +477,14 @@ fun SignedInShell(
                         if (ev.type == KeyEventType.KeyDown &&
                             ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
                         ) {
-                            sidebarOpen = false
-                            tabSelectionNonce++
+                            // Right from the profile row reaches the bell beside it; anywhere else it
+                            // closes the sidebar.
+                            if (profileRowFocused && showNotificationsEntry) {
+                                runCatching { requesterFor(NavTab.Notifications).requestFocus() }
+                            } else {
+                                sidebarOpen = false
+                                tabSelectionNonce++
+                            }
                             true
                         } else {
                             false
@@ -559,17 +572,9 @@ fun SignedInShell(
                         .background(colors.hairline.copy(alpha = 0.65f)),
                 )
 
+                // Footer, matching tvOS: Settings, then the active profile with the Notifications
+                // bell beside it (when notifications are enabled).
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (showNotificationsEntry) {
-                        SidebarNavItem(
-                            label = "Notifications",
-                            icon = if (totalNotificationsBadge > 0) Icons.Filled.NotificationsActive else Icons.Filled.Notifications,
-                            selected = isSelected(NavTab.Notifications),
-                            badge = totalNotificationsBadge.takeIf { it > 0 }?.let { NotificationsFormat.badgeLabel(it) },
-                            modifier = Modifier.focusRequester(requesterFor(NavTab.Notifications)),
-                            onClick = { onPickTab(NavTab.Notifications) },
-                        )
-                    }
                     SidebarNavItem(
                         label = "Settings",
                         icon = Icons.Filled.Settings,
@@ -578,14 +583,30 @@ fun SignedInShell(
                         onClick = { onPickTab(NavTab.Settings) },
                     )
                     val activeUser = authSession.currentUser ?: user
-                    SidebarNavItem(
-                        label = activeUser.displayName,
-                        icon = null,
-                        leading = { ProfileAvatar(activeUser.avatarUrl, activeUser.avatarIcon, size = 22.dp) },
-                        selected = isSelected(NavTab.Profiles),
-                        modifier = Modifier.focusRequester(requesterFor(NavTab.Profiles)),
-                        onClick = { onPickTab(NavTab.Profiles) },
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SidebarNavItem(
+                            label = activeUser.displayName,
+                            icon = null,
+                            leading = { ProfileAvatar(activeUser.avatarUrl, activeUser.avatarIcon, size = 22.dp) },
+                            selected = isSelected(NavTab.Profiles),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(requesterFor(NavTab.Profiles))
+                                .onFocusChanged { profileRowFocused = it.isFocused },
+                            onClick = { onPickTab(NavTab.Profiles) },
+                        )
+                        if (showNotificationsEntry) {
+                            SidebarBellButton(
+                                unreadCount = totalNotificationsBadge,
+                                selected = isSelected(NavTab.Notifications),
+                                modifier = Modifier.focusRequester(requesterFor(NavTab.Notifications)),
+                                onClick = { onPickTab(NavTab.Notifications) },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -659,6 +680,71 @@ private fun SidebarSectionHeader(title: String) {
         letterSpacing = 1.2.sp,
         modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 4.dp),
     )
+}
+
+/** The sidebar footer's Notifications bell (tvOS `SidebarFooter`), with an unread count badge. */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun SidebarBellButton(
+    unreadCount: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LuneThemeTokens.colors
+    var isFocused by remember { mutableStateOf(false) }
+    val focusedBg = if (colors.isDark) colors.accent else colors.inkStrong
+    val focusedFg = if (colors.isDark) colors.onAccent else colors.surface
+    val idleBg = if (selected) colors.tone.copy(alpha = 0.10f) else Color.Transparent
+    val idleFg = if (selected) colors.inkStrong else colors.inkSecondary
+    val label = if (unreadCount > 0) "Notifications, $unreadCount unread" else "Notifications"
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .size(42.dp)
+            .onFocusChanged { isFocused = it.isFocused },
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(LuneRadius.md)),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = idleBg,
+            contentColor = idleFg,
+            focusedContainerColor = focusedBg,
+            focusedContentColor = focusedFg,
+            pressedContainerColor = focusedBg.copy(alpha = 0.85f),
+            pressedContentColor = focusedFg,
+        ),
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = Icons.Outlined.Notifications,
+                contentDescription = label,
+                tint = if (isFocused) focusedFg else idleFg,
+                modifier = Modifier.size(20.dp),
+            )
+            if (unreadCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 4.dp, end = 3.dp)
+                        .heightIn(min = 14.dp)
+                        .widthIn(min = 14.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.telemetry)
+                        .padding(horizontal = 3.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = NotificationsFormat.badgeLabel(unreadCount),
+                        color = if (colors.isDark) colors.onAccent else Color.White,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
