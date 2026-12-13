@@ -62,6 +62,7 @@ dependencies {
     implementation(libs.jellyfin.media3.ffmpeg)
 
     implementation(libs.zxing.core)
+    implementation(libs.androidx.tvprovider)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

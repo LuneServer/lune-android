@@ -1,5 +1,6 @@
 package dev.luneserver.lune.tv
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -33,9 +34,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val container = (application as LuneTvApplication).container
+        if (savedInstanceState == null) container.handleDeepLink(intent?.data)
         setContent {
             LuneTvRoot(container = container)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        (application as LuneTvApplication).container.handleDeepLink(intent.data)
     }
 }
 
@@ -47,6 +55,11 @@ private fun LuneTvRoot(container: AppContainer) {
 
     LaunchedEffect(Unit) {
         container.authSession.bootstrap()
+    }
+
+    // Signed out or disconnected: the Watch Next row must not keep the last account's titles.
+    LaunchedEffect(authState::class) {
+        if (authState is AuthState.NeedsServer || authState is AuthState.NeedsAuth) container.watchNext.clear()
     }
 
     // Refresh stale screens whenever returning to foreground (matching lune-apple scenePhase).

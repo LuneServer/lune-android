@@ -17,6 +17,7 @@ coil = "3.0.4"
 securityCrypto = "1.1.0-alpha06"
 datastore = "1.1.1"
 zxing = "3.5.3"
+tvprovider = "1.0.0"
 junit = "4.13.2"
 coroutinesTest = "1.9.0"
 
@@ -56,6 +57,7 @@ coil-network-okhttp = { group = "io.coil-kt.coil3", name = "coil-network-okhttp"
 
 androidx-security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "securityCrypto" }
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }
+androidx-tvprovider = { group = "androidx.tvprovider", name = "tvprovider", version.ref = "tvprovider" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }

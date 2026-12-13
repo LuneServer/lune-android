@@ -25,11 +25,25 @@
             android:name=".MainActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|uiMode"
             android:exported="true"
+            android:launchMode="singleTask"
             android:screenOrientation="landscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <!-- Watch Next (home screen) deep links: lune://play?id=… and lune://item?id=… -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="lune" />
+            </intent-filter>
         </activity>
+
+        <!-- Serves pre-fetched Watch Next artwork to the launcher (it can't send our Bearer token). -->
+        <provider
+            android:name=".watchnext.WatchNextArtworkProvider"
+            android:authorities="${applicationId}.watchnext"
+            android:exported="true" />
     </application>
 </manifest>
