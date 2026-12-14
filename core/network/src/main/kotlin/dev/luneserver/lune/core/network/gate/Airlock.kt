@@ -18,9 +18,16 @@ object Airlock {
     /** Signed, header-free stream passes. Never sent the token so playback cannot depend on it. */
     private const val STREAM_PASS_PREFIX = "/_gate/s/"
 
+    /** Machine-readable gate status on responses to token holders (`device_revoked`, `pending_approval`). */
+    const val GATE_ERROR_HEADER = "X-Lune-Gate-Error"
+
+    /** Stable one-code sign-in failure code on `POST /api/v1/auth/pair/redeem`. */
+    const val PAIR_ERROR_HEADER = "X-Lune-Pair-Error"
+
+    /** `403` + `X-Lune-Gate-Error: pending_approval`: paired, waiting for the server owner. */
     const val PENDING_APPROVAL_ERROR = "pending_approval"
 
-    /** `401 {"error":"device_revoked"}`: the gate removed this device. Never a Lune session expiry. */
+    /** `410` + `X-Lune-Gate-Error: device_revoked`: the gate removed this device. */
     const val DEVICE_REVOKED_ERROR = "device_revoked"
 
     /** `scheme://host:port`, lowercased, with the default port made explicit. */
@@ -37,18 +44,35 @@ object Airlock {
             url.encodedPath != PAIR_PATH &&
             !url.encodedPath.startsWith("$PAIR_PATH/")
 
-    /** True for the gate's `401 {"error":"device_revoked"}` (as opposed to a Lune `401`). */
+    /**
+     * The gate's `410` device revocation. Keyed on the header (or the gate's `error` body field):
+     * Lune's own stream authorisation also answers `410`, which is not a revocation.
+     */
     fun isDeviceRevoked(response: Response): Boolean =
-        response.code == 401 && jsonErrorIs(response, DEVICE_REVOKED_ERROR)
+        response.code == 410 && gateErrorIs(response, DEVICE_REVOKED_ERROR)
 
-    fun isDeviceRevoked(status: Int, body: String): Boolean =
-        status == 401 && body.contains("\"$DEVICE_REVOKED_ERROR\"")
+    fun isDeviceRevoked(status: Int, gateErrorHeader: String?, body: String): Boolean =
+        status == 410 && gateErrorIs(gateErrorHeader, body, DEVICE_REVOKED_ERROR)
 
-    internal fun jsonErrorIs(response: Response, error: String): Boolean {
+    fun isPendingApproval(response: Response): Boolean =
+        response.code == 403 && gateErrorIs(response, PENDING_APPROVAL_ERROR)
+
+    fun isPendingApproval(status: Int, gateErrorHeader: String?, body: String): Boolean =
+        status == 403 && gateErrorIs(gateErrorHeader, body, PENDING_APPROVAL_ERROR)
+
+    private fun gateErrorIs(response: Response, error: String): Boolean {
+        if (response.header(GATE_ERROR_HEADER)?.trim().equals(error, ignoreCase = true)) return true
         if (response.header("Content-Type")?.contains("json", ignoreCase = true) != true) return false
         val peek = runCatching { response.peekBody(2048).string() }.getOrNull() ?: return false
-        return peek.contains("\"$error\"")
+        return bodyErrorIs(peek, error)
     }
+
+    private fun gateErrorIs(header: String?, body: String, error: String): Boolean =
+        header?.trim().equals(error, ignoreCase = true) || bodyErrorIs(body, error)
+
+    /** The gate's `{"error":"…"}` body (the fallback the contract allows when the header is missing). */
+    private fun bodyErrorIs(body: String, error: String): Boolean =
+        Regex("\"error\"\\s*:\\s*\"${Regex.escape(error)}\"").containsMatchIn(body)
 }
 
 /**
@@ -75,14 +99,14 @@ object AirlockCode {
 
 /** Signals the gate interceptor raises from responses to token-bearing requests. */
 enum class GateSignal {
-    /** `401 {"error":"device_revoked"}`: definitive, the device was removed. */
+    /** `410` + `X-Lune-Gate-Error: device_revoked`: definitive, the device was removed. */
     DEVICE_REVOKED,
     /**
      * A plain (non-JSON) `404` came back: an unknown token (e.g. server data reset) or just a
      * missing resource. Confirm on a core endpoint before acting.
      */
     SUSPECT_REMOVED,
-    /** `403 {"error":"pending_approval"}`: the device is waiting for admin approval. */
+    /** `403` + `X-Lune-Gate-Error: pending_approval`: the device is waiting for admin approval. */
     PENDING_APPROVAL,
 }
 
@@ -113,9 +137,7 @@ class AirlockInterceptor(
             } else if (original.tag(Quiet::class.java) == null) {
                 when (response.code) {
                     404 -> if (!isJson(response)) onSignal(GateSignal.SUSPECT_REMOVED, cred!!)
-                    403 -> if (Airlock.jsonErrorIs(response, Airlock.PENDING_APPROVAL_ERROR)) {
-                        onSignal(GateSignal.PENDING_APPROVAL, cred!!)
-                    }
+                    403 -> if (Airlock.isPendingApproval(response)) onSignal(GateSignal.PENDING_APPROVAL, cred!!)
                 }
             }
         }

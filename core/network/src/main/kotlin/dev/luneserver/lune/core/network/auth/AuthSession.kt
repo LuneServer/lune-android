@@ -35,6 +35,7 @@ sealed interface AuthState {
 }
 
 private const val MAX_REDEEM_RATE_LIMIT_WAITS = 2
+private val FORGET_RETRY_DELAYS_MS = longArrayOf(1_000L, 3_000L)
 
 class AuthSession(
     val client: LuneClient,
@@ -143,7 +144,7 @@ class AuthSession(
         } catch (_: LuneApiError.GatePendingApproval) {
             _state.value = AuthState.AwaitingGateApproval(client.baseUrl, client.gateDevice?.label.orEmpty())
         } catch (_: LuneApiError.GateDeviceRevoked) {
-            // Must come before the generic 401 branch: the session is fine, the device is not.
+            // The session may be fine; the device is not. Keep the session for after re-pairing.
             _state.value = gatePairingState(client.baseUrl, hadToken = true)
         } catch (e: LuneApiError) {
             if (isGateStealth404(e)) {
@@ -334,7 +335,7 @@ class AuthSession(
     private fun redeemFallbackNotice(e: LuneApiError): String = when {
         e is LuneApiError.PairTicketWrongDevice ->
             "That code was already used by another device. This TV is connected, so finish signing in below."
-        e.httpStatus == 403 && e.message.orEmpty().contains("disabled", ignoreCase = true) ->
+        e is LuneApiError.AccountDisabled ->
             "That Lune account is disabled. Sign in with a different account below."
         else -> "This TV is connected. Finish signing in below."
     }
@@ -453,7 +454,11 @@ class AuthSession(
         } else {
             runCatching { willEndServerSession?.invoke() }
         }
-        client.removeGateDevice()
+        // 503 means the gate could not save the change: retry a little, then forget locally anyway.
+        var attempt = 0
+        while (client.removeGateDevice() == GateRemoval.RETRY && attempt < FORGET_RETRY_DELAYS_MS.size) {
+            delayFn(FORGET_RETRY_DELAYS_MS[attempt++])
+        }
         client.forgetGateDevice()
         client.saveServerUrl("")
         _state.value = AuthState.NeedsServer("")

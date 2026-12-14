@@ -44,13 +44,25 @@ data class GateDeviceCredential(
     val pairedAtEpochMs: Long = 0L,
 )
 
+/** Outcome of `DELETE /_gate/device` (Forget Server). */
+enum class GateRemoval {
+    /** `204`: removed, its slot is free. */
+    REMOVED,
+    /** `404`: already removed (or the server's data was reset). Valid tokens are never rate limited here. */
+    ALREADY_GONE,
+    /** `503` or another unexpected status: the server could not save the change; retry. */
+    RETRY,
+    /** The server could not be reached. */
+    UNREACHABLE,
+}
+
 /** What `GET /api/v1/system/info` says about this device's admission. */
 enum class GateAdmission {
     /** The request reached Lune (no gate, or an admitted device). */
     ADMITTED,
-    /** `403 pending_approval`: paired, waiting for the server admin. */
+    /** `403` + `X-Lune-Gate-Error: pending_approval`: paired, waiting for the server admin. */
     PENDING,
-    /** `401 {"error":"device_revoked"}`: removed (admin, user disabled, self-forget, 400 idle days). */
+    /** `410` + `X-Lune-Gate-Error: device_revoked`: removed (admin, user disabled, self-forget, 400 idle days). */
     REVOKED,
     /** Stealth `404`: unknown token (never paired, or the server's gate data was reset). */
     REJECTED,

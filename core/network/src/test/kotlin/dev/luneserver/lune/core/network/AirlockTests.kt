@@ -100,9 +100,26 @@ class AirlockTests {
     }
 
     @Test
-    fun pendingApprovalBodyMapsToTypedError() {
-        val e = LuneApiError.fromHttp(403, """{"error":"pending_approval","detail":"waiting for server admin approval"}""")
-        assertTrue(e is LuneApiError.GatePendingApproval)
+    fun gateStatusesKeyOnStatusAndHeader() {
+        val pendingBody = """{"error":"pending_approval","detail":"waiting for server admin approval"}"""
+        assertTrue(LuneApiError.fromHttp(403, "", gateErrorHeader = "pending_approval") is LuneApiError.GatePendingApproval)
+        assertTrue("body fallback", LuneApiError.fromHttp(403, pendingBody) is LuneApiError.GatePendingApproval)
+        assertTrue(LuneApiError.fromHttp(410, "", gateErrorHeader = "device_revoked") is LuneApiError.GateDeviceRevoked)
+        // Lune's own stream-authorisation 410 is plain text with no gate header: not a revocation.
+        assertTrue(LuneApiError.fromHttp(410, "stream access is no longer allowed\n") is LuneApiError.HttpError)
+        // The gate never uses 401 any more: a 401 is always Lune's session.
+        assertTrue(LuneApiError.fromHttp(401, "", gateErrorHeader = "device_revoked") !is LuneApiError.GateDeviceRevoked)
+    }
+
+    @Test
+    fun redeemErrorsKeyOnPairErrorHeaderNotDetail() {
+        assertTrue(LuneApiError.fromHttp(400, "{}", pairErrorHeader = "pair_ticket_invalid") is LuneApiError.PairTicketInvalid)
+        assertTrue(LuneApiError.fromHttp(403, "{}", pairErrorHeader = "pair_ticket_wrong_device") is LuneApiError.PairTicketWrongDevice)
+        val disabled = LuneApiError.fromHttp(403, """{"status":403,"detail":"This account is disabled."}""", pairErrorHeader = "account_disabled")
+        assertTrue(disabled is LuneApiError.AccountDisabled)
+        // detail is human text that may change: it is never matched.
+        assertTrue(LuneApiError.fromHttp(400, """{"status":400,"detail":"pair_ticket_invalid"}""") is LuneApiError.HttpError)
+        assertTrue(LuneApiError.fromHttp(403, """{"status":403,"detail":"account is disabled"}""") is LuneApiError.HttpError)
     }
 
     // ── Header injection ────────────────────────────────────────────────────
@@ -249,7 +266,7 @@ class AirlockTests {
         routes.on("/_gate/pair") {
             MockResponse().setResponseCode(201).setBody("""{"device_id":"dev1","device_token":"$TOKEN","pending":false}""")
         }
-        routes.on("/api/v1/auth/pair/redeem") { problem(400, "pair_ticket_invalid") }
+        routes.on("/api/v1/auth/pair/redeem") { pairError(400, "pair_ticket_invalid", "This pairing code is invalid or has expired.") }
         routes.on("/api/v1/system/info") { MockResponse().setBody(SYSTEM_INFO_JSON) }
         val session = newSession()
         session.client.setBaseUrl(baseUrl)
@@ -271,11 +288,9 @@ class AirlockTests {
                 """{"device_id":"dev1","device_token":"$TOKEN","label":"Living Room TV","pending":true,"message":"Device paired — waiting for server admin approval."}"""
             )
         }
-        val pending = MockResponse().setResponseCode(403).setHeader("Content-Type", "application/json")
-            .setBody("""{"error":"pending_approval","detail":"waiting for server admin approval"}""")
         routes.sequence(
             "/api/v1/system/info",
-            pending, pending,
+            pendingApproval(), pendingApproval(),
             MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST),
             MockResponse().setBody(SYSTEM_INFO_JSON),
         )
@@ -393,8 +408,7 @@ class AirlockTests {
         routes.sequence(
             "/api/v1/system/info",
             MockResponse().setBody(SYSTEM_INFO_JSON),
-            MockResponse().setResponseCode(403).setHeader("Content-Type", "application/json")
-                .setBody("""{"error":"pending_approval","detail":"waiting for server admin approval"}"""),
+            pendingApproval(),
             MockResponse().setResponseCode(404).setBody("404 page not found\n"),
             revoked(),
             MockResponse().setResponseCode(502),
@@ -463,7 +477,7 @@ class AirlockTests {
         assertEquals(listOf("DELETE /_gate/device"), takeAll().map { "${it.method} ${it.path}" })
     }
 
-    // ── device_revoked (401 from the gate) ──────────────────────────────────
+    // ── device_revoked (410 + X-Lune-Gate-Error from the gate) ──────────────
 
     @Test
     fun deviceRevokedIsRemovalNotSessionExpiry() = runBlocking {
@@ -484,7 +498,7 @@ class AirlockTests {
         }
         withTimeout(5_000) { removed.await() }
 
-        assertEquals("no refresh on a gate 401", listOf("/api/v1/auth/me"), takeAll().map { it.path })
+        assertEquals("no refresh on a gate revocation", listOf("/api/v1/auth/me"), takeAll().map { it.path })
         assertNull(client.gateDevice)
         assertNull(store.loadGateDevice(origin))
         assertNotNull("the Lune session is kept", store.load())
@@ -580,7 +594,7 @@ class AirlockTests {
     @Test
     fun redeemWrongDeviceFallsBackWithNotice() = runBlocking {
         routes.on("/_gate/pair") { paired(pending = false) }
-        routes.on("/api/v1/auth/pair/redeem") { problem(403, "pair_ticket_wrong_device") }
+        routes.on("/api/v1/auth/pair/redeem") { pairError(403, "pair_ticket_wrong_device", "Another device used this code.") }
         routes.on("/api/v1/system/info") { MockResponse().setBody(SYSTEM_INFO_JSON) }
         val session = newSession()
         session.client.setBaseUrl(baseUrl)
@@ -590,6 +604,73 @@ class AirlockTests {
         val state = session.state.value as AuthState.NeedsAuth
         assertTrue(state.notice!!.contains("another device"))
         assertEquals(TOKEN, store.loadGateDevice(origin)!!.deviceToken)
+    }
+
+    @Test
+    fun redeemForDisabledAccountFallsBackWithNotice() = runBlocking {
+        routes.on("/_gate/pair") { paired(pending = false) }
+        routes.on("/api/v1/auth/pair/redeem") { pairError(403, "account_disabled", "This account is disabled.") }
+        routes.on("/api/v1/system/info") { MockResponse().setBody(SYSTEM_INFO_JSON) }
+        val session = newSession()
+        session.client.setBaseUrl(baseUrl)
+
+        session.pairWithCode("ABCDEFGH")
+
+        val state = session.state.value as AuthState.NeedsAuth
+        assertTrue(state.notice!!.contains("disabled"))
+        assertEquals(TOKEN, store.loadGateDevice(origin)!!.deviceToken)
+    }
+
+    @Test
+    fun lune401OnPairedServerStillRefreshesSession() = runBlocking {
+        pairedDevice()
+        store.save(StoredCredentials(baseUrl, "s1", "stale", "refresh1", expiresAtEpochMs = Long.MAX_VALUE))
+        routes.sequence(
+            "/api/v1/auth/me",
+            MockResponse().setResponseCode(401).setBody("""{"status":401,"detail":"session expired"}"""),
+            MockResponse().setBody(ME_JSON),
+        )
+        routes.on("/api/v1/auth/refresh") { MockResponse().setBody(tokenJson("fresh", "refresh2")) }
+        val client = newClient()
+        client.loadStoredCredentials()
+
+        client.me()
+
+        assertEquals(listOf("/api/v1/auth/me", "/api/v1/auth/refresh", "/api/v1/auth/me"), takeAll().map { it.path })
+        assertEquals("fresh", client.currentCredentials()!!.accessToken)
+        assertEquals(TOKEN, client.gateDevice?.deviceToken)
+    }
+
+    @Test
+    fun plain410WithoutGateHeaderIsNotRevocation() = runBlocking {
+        pairedDevice()
+        routes.any { MockResponse().setResponseCode(410).setBody("stream access is no longer allowed\n") }
+        val client = newClient()
+        client.loadStoredCredentials()
+
+        client.httpClient.newCall(Request.Builder().url("$baseUrl/api/v1/items/x/subtitles/1").build()).execute().close()
+        Thread.sleep(100)
+
+        assertEquals(TOKEN, client.gateDevice?.deviceToken)
+        assertEquals(TOKEN, store.loadGateDevice(origin)?.deviceToken)
+    }
+
+    @Test
+    fun forgetServerRetriesWhenGateCannotSave() = runBlocking {
+        pairedDevice()
+        routes.sequence(
+            "/_gate/device",
+            MockResponse().setResponseCode(503).setBody("state storage unavailable"),
+            MockResponse().setResponseCode(204),
+        )
+        val session = newSession()
+        session.client.loadStoredCredentials()
+
+        session.forgetServer()
+
+        assertEquals(listOf(1_000L), sessionSleeps)
+        assertEquals(listOf("DELETE /_gate/device", "DELETE /_gate/device"), takeAll().map { "${it.method} ${it.path}" })
+        assertNull(store.loadGateDevice(origin))
     }
 
     @Test
@@ -706,12 +787,22 @@ class AirlockTests {
         }
     }
 
-    private fun revoked() = MockResponse().setResponseCode(401).setHeader("Content-Type", "application/json")
+    private fun revoked() = MockResponse().setResponseCode(410)
+        .setHeader("Content-Type", "application/json")
+        .setHeader(Airlock.GATE_ERROR_HEADER, "device_revoked")
         .setBody("""{"error":"device_revoked","detail":"this device was removed from the server; pair it again"}""")
 
-    private fun problem(status: Int, detail: String) = MockResponse().setResponseCode(status)
-        .setHeader("Content-Type", "application/problem+json")
-        .setBody("""{"status":$status,"title":"Error","detail":"$detail"}""")
+    private fun pendingApproval() = MockResponse().setResponseCode(403)
+        .setHeader("Content-Type", "application/json")
+        .setHeader(Airlock.GATE_ERROR_HEADER, "pending_approval")
+        .setBody("""{"error":"pending_approval","detail":"waiting for server admin approval"}""")
+
+    /** A redeem failure: stable code in `X-Lune-Pair-Error`, human text in `detail`. */
+    private fun pairError(status: Int, code: String, detail: String = "Something went wrong.") =
+        MockResponse().setResponseCode(status)
+            .setHeader("Content-Type", "application/problem+json")
+            .setHeader(Airlock.PAIR_ERROR_HEADER, code)
+            .setBody("""{"status":$status,"title":"Error","detail":"$detail"}""")
 
     private fun paired(pending: Boolean) = MockResponse().setResponseCode(201)
         .setBody("""{"device_id":"dev1","device_token":"$TOKEN","label":"Living Room TV","pending":$pending}""")

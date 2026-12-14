@@ -113,7 +113,7 @@ fun LuneClient.eventStream(): Flow<ServerEvent> = flow {
             runCall(call) { response ->
                 when {
                     response.code == 404 -> StreamOutcome.Finished
-                    // The gate removed this device: a refresh cannot help (and must not be tried).
+                    // 410 device_revoked: the gate removed this device; reconnecting cannot help.
                     Airlock.isDeviceRevoked(response) -> StreamOutcome.Finished
                     response.code == 401 -> if (forceRefresh) StreamOutcome.Finished else StreamOutcome.RetryWithRefresh
                     !response.isSuccessful -> StreamOutcome.Retry

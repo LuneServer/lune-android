@@ -1,5 +1,6 @@
 package dev.luneserver.lune.core.network.client
 
+import dev.luneserver.lune.core.network.gate.Airlock
 import dev.luneserver.lune.core.network.models.ProfileSwitchRequirement
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -70,14 +71,16 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
     )
     /** `POST /_gate/pair` → 503: the gate could not save the new device. */
     class GateUnavailable : LuneApiError("The server couldn’t add this TV right now. Try again in a moment.", 503)
-    /** `403 {"error":"pending_approval"}`: paired, waiting for the server admin. */
+    /** `403` + `X-Lune-Gate-Error: pending_approval`: paired, waiting for the server admin. */
     class GatePendingApproval : LuneApiError("Waiting for the server owner to approve this TV.", 403)
-    /** The gate's `401 {"error":"device_revoked"}`. Not a session expiry: never refresh on it. */
-    class GateDeviceRevoked : LuneApiError("This TV was removed from the server. Pair it again with a new code.", 401)
-    /** Redeem `400 pair_ticket_invalid`: unknown, expired or already used. */
+    /** `410` + `X-Lune-Gate-Error: device_revoked`: the gate removed this device. */
+    class GateDeviceRevoked : LuneApiError("This TV was removed from the server. Pair it again with a new code.", 410)
+    /** Redeem `X-Lune-Pair-Error: pair_ticket_invalid` (400): unknown, expired or already used. */
     class PairTicketInvalid : LuneApiError("That pairing code can’t sign you in anymore.", 400)
-    /** Redeem `403 pair_ticket_wrong_device`: another device used this code at the gate. */
+    /** Redeem `X-Lune-Pair-Error: pair_ticket_wrong_device` (403): another device used this code. */
     class PairTicketWrongDevice : LuneApiError("That pairing code was used by another device.", 403)
+    /** Redeem `X-Lune-Pair-Error: account_disabled` (403). */
+    class AccountDisabled(detail: String) : LuneApiError(detail.ifBlank { "This account is disabled." }, 403)
     /** `429`: honour [retryAfterSeconds] before trying again. */
     class RateLimited(val retryAfterSeconds: Long?) : LuneApiError(
         if (retryAfterSeconds != null) "Too many attempts. Try again in $retryAfterSeconds seconds." else "Too many attempts. Try again shortly.",
@@ -105,6 +108,8 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
             profileAuthHeader: String? = null,
             pinRequiredHeader: Boolean = false,
             retryAfterHeader: String? = null,
+            gateErrorHeader: String? = null,
+            pairErrorHeader: String? = null,
         ): LuneApiError {
             val env = runCatching { lenientJson.decodeFromString<ErrorEnvelope>(body) }.getOrNull()
             val code = env?.code ?: env?.error
@@ -129,14 +134,14 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
                     "expired_token", "access_denied" -> return ExpiredToken()
                 }
             }
-            if (status == 403 && code.equals("pending_approval", ignoreCase = true)) {
-                return GatePendingApproval()
+            // Gate statuses first (header, or the gate's `error` body field): they are never about the session.
+            if (Airlock.isPendingApproval(status, gateErrorHeader, body)) return GatePendingApproval()
+            if (Airlock.isDeviceRevoked(status, gateErrorHeader, body)) return GateDeviceRevoked()
+            when (pairErrorHeader?.trim()?.lowercase()) {
+                "pair_ticket_invalid" -> return PairTicketInvalid()
+                "pair_ticket_wrong_device" -> return PairTicketWrongDevice()
+                "account_disabled" -> return AccountDisabled(env?.detail.orEmpty())
             }
-            if (status == 401 && code.equals("device_revoked", ignoreCase = true)) {
-                return GateDeviceRevoked()
-            }
-            if (status == 400 && msg == "pair_ticket_invalid") return PairTicketInvalid()
-            if (status == 403 && msg == "pair_ticket_wrong_device") return PairTicketWrongDevice()
             if (status == 429) return RateLimited(retryAfterHeader?.trim()?.toLongOrNull()?.coerceAtLeast(0))
             if (status == 401) {
                 ProfileAuthChallenge.fromHeader(profileAuthHeader)?.let { return ProfileAuth(it, msg) }
