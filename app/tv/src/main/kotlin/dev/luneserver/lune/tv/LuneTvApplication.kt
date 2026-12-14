@@ -2,6 +2,7 @@ package dev.luneserver.lune.tv
 
 import android.app.Application
 import android.content.Context
+import android.provider.Settings
 import coil3.ImageLoader
 import dev.luneserver.lune.core.network.auth.AuthSession
 import dev.luneserver.lune.core.network.auth.EncryptedTokenStore
@@ -32,7 +33,11 @@ class AppContainer(context: Context) {
 
     val tokenStore = EncryptedTokenStore(context)
     val client = LuneClient(initialBaseUrl = "http://localhost:5863", tokenStore = tokenStore)
-    val authSession = AuthSession(client)
+    // Airlock pairs this TV under its own name ("Living Room TV"), set in Android TV's Device Preferences.
+    val authSession = AuthSession(client, airlockDeviceNameProvider = {
+        runCatching { Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME) }
+            .getOrNull().orEmpty()
+    })
     val notifications = NotificationsStore(client)
     val together = WatchTogetherCoordinator(client)
     val watchNext = WatchNextSync(context, client)

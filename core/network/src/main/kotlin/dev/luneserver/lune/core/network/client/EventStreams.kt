@@ -1,5 +1,6 @@
 package dev.luneserver.lune.core.network.client
 
+import dev.luneserver.lune.core.network.airlock.Airlock
 import dev.luneserver.lune.core.network.models.ServerEvent
 import dev.luneserver.lune.core.network.models.TogetherCloseReason
 import dev.luneserver.lune.core.network.models.TogetherRoom
@@ -112,6 +113,8 @@ fun LuneClient.eventStream(): Flow<ServerEvent> = flow {
             runCall(call) { response ->
                 when {
                     response.code == 404 -> StreamOutcome.Finished
+                    // 410 device_revoked: the Airlock removed this device; reconnecting cannot help.
+                    Airlock.isDeviceRevoked(response) -> StreamOutcome.Finished
                     response.code == 401 -> if (forceRefresh) StreamOutcome.Finished else StreamOutcome.RetryWithRefresh
                     !response.isSuccessful -> StreamOutcome.Retry
                     else -> {
@@ -129,6 +132,8 @@ fun LuneClient.eventStream(): Flow<ServerEvent> = flow {
         } catch (e: CancellationException) {
             throw e
         } catch (_: LuneApiError.Unauthenticated) {
+            StreamOutcome.Finished
+        } catch (_: LuneApiError.AirlockDeviceRevoked) {
             StreamOutcome.Finished
         } catch (_: Exception) {
             StreamOutcome.Retry
@@ -158,6 +163,10 @@ fun LuneClient.togetherEvents(roomId: String): Flow<TogetherStreamEvent> = flow 
         val outcome = try {
             val request = sseRequest("/api/v1/together/${LuneClient.encodeSegment(roomId)}/events", forceRefresh)
             runCall(client.newCall(request)) { response ->
+                if (Airlock.isDeviceRevoked(response)) {
+                    emit(TogetherStreamEvent.Refused(response.code))
+                    return@runCall StreamOutcome.Finished
+                }
                 if (response.code == 401 && !forceRefresh) return@runCall StreamOutcome.RetryWithRefresh
                 forceRefresh = false
                 if (response.code == 401 || response.code == 403 || response.code == 404) {

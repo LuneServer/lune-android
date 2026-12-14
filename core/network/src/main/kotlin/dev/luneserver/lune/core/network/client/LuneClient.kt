@@ -1,11 +1,17 @@
 package dev.luneserver.lune.core.network.client
 
 import dev.luneserver.lune.core.network.auth.TokenStore
+import dev.luneserver.lune.core.network.airlock.Airlock
+import dev.luneserver.lune.core.network.airlock.AirlockInterceptor
+import dev.luneserver.lune.core.network.airlock.AirlockSignal
 import dev.luneserver.lune.core.network.models.*
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,11 +27,15 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.time.Instant
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class LuneClient(
     initialBaseUrl: String,
     private val tokenStore: TokenStore,
     baseHttpClient: OkHttpClient? = null,
+    /** Runs Airlock removal checks raised by background traffic (images, SSE). */
+    private val backgroundScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     @Volatile
     var baseUrl: String = normalizeBaseUrl(initialBaseUrl)
@@ -40,8 +50,30 @@ class LuneClient(
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     /**
+     * This device's Airlock admission for [baseUrl]'s origin, or null (LAN, Tailscale, or a server
+     * without Airlock). [AirlockInterceptor] only ever sends it to that exact origin.
+     */
+    @Volatile
+    var airlockDevice: AirlockDeviceCredential? = null
+        private set
+
+    /** The Airlock removed this device (`410 device_revoked`, or a confirmed stealth 404). Token already cleared. */
+    @Volatile
+    var onAirlockDeviceRemoved: (suspend () -> Unit)? = null
+
+    /** Confirmed: this device is waiting for admin approval. */
+    @Volatile
+    var onAirlockPendingApproval: (suspend () -> Unit)? = null
+
+    private val airlockLock = Any()
+    private val airlockProbeRunning = AtomicBoolean(false)
+    @Volatile
+    private var lastAirlockProbeAtMs = Long.MIN_VALUE / 2
+
+    /**
      * OkHttp client configured with origin-scoped redirect handling so `Authorization`
-     * headers are never leaked across host/port redirects.
+     * headers are never leaked across host/port redirects. Every consumer (API, SSE, Coil,
+     * Watch Next artwork, Media3) derives from it, so the Airlock interceptor covers them all.
      */
     val httpClient: OkHttpClient = (baseHttpClient ?: OkHttpClient.Builder().build())
         .newBuilder()
@@ -70,6 +102,8 @@ class LuneClient(
             }
             response
         }
+        // Inside the redirect loop, so each hop is checked against the paired origin.
+        .addInterceptor(AirlockInterceptor(device = { airlockDevice }, onSignal = ::onAirlockSignal))
         .build()
 
     private val authMutex = Mutex()
@@ -89,10 +123,179 @@ class LuneClient(
         if (stored != null) {
             credentials = stored
             baseUrl = normalizeBaseUrl(stored.serverUrl)
+            loadAirlockDevice()
             return stored
         }
         tokenStore.loadServerUrl()?.let { baseUrl = normalizeBaseUrl(it) }
+        loadAirlockDevice()
         return null
+    }
+
+    // ── 0. Lune Airlock (lune-airlock) ───────────────────────────────────────
+
+    /** Loads the stored Airlock device for the current [baseUrl] origin (null when none). */
+    suspend fun loadAirlockDevice(): AirlockDeviceCredential? {
+        val origin = Airlock.originOf(baseUrl)
+        airlockDevice = origin?.let { tokenStore.loadAirlockDevice(it) }
+        return airlockDevice
+    }
+
+    /**
+     * Forget Server, step 2 (after signing out while still admitted): `DELETE /_airlock/device` frees
+     * the slot in the user's device limit. Does not delete the local token; the caller does that
+     * once it stops retrying. Null when there is no token.
+     */
+    suspend fun removeAirlockDevice(): AirlockRemoval? {
+        if (airlockDevice == null) return null
+        val raw = try {
+            executeRaw("DELETE", Airlock.DEVICE_PATH, emptyList(), null, null, quietAirlock = true)
+        } catch (_: LuneApiError.NetworkError) {
+            return AirlockRemoval.UNREACHABLE
+        }
+        return when {
+            raw.status in 200..299 -> AirlockRemoval.REMOVED
+            raw.status == 404 -> AirlockRemoval.ALREADY_GONE
+            // Revoked meanwhile: just as gone (the interceptor has already cleared the token).
+            Airlock.isDeviceRevoked(raw.status, raw.airlockError, raw.body) -> AirlockRemoval.ALREADY_GONE
+            else -> AirlockRemoval.RETRY
+        }
+    }
+
+    /** Removes this device's Airlock token for the current server (Forget Server, or confirmed removal). */
+    suspend fun forgetAirlockDevice() {
+        val origin = airlockDevice?.origin ?: Airlock.originOf(baseUrl)
+        airlockDevice = null
+        origin?.let { tokenStore.clearAirlockDevice(it) }
+    }
+
+    suspend fun updateAirlockDevice(transform: (AirlockDeviceCredential) -> AirlockDeviceCredential) {
+        val current = airlockDevice ?: return
+        val next = transform(current)
+        airlockDevice = next
+        tokenStore.saveAirlockDevice(next)
+    }
+
+    /**
+     * Admits this device at the Airlock with a pairing code (`POST {base}/_airlock/pair`). The token is
+     * stored, together with [code] for the one-code sign-in that follows.
+     */
+    suspend fun airlockPair(code: String, deviceName: String): AirlockPairResponse {
+        val origin = Airlock.originOf(baseUrl) ?: throw LuneApiError.InvalidServerUrl(baseUrl)
+        val bodyStr = json.encodeToString(AirlockPairRequest(code = code, deviceName = deviceName.take(64)))
+        val raw = executeRaw("POST", Airlock.PAIR_PATH, emptyList(), bodyStr, null)
+        when {
+            raw.status == 404 -> throw LuneApiError.AirlockCodeRejected()
+            raw.status == 403 -> throw LuneApiError.AirlockDeviceLimit()
+            raw.status == 503 -> throw LuneApiError.AirlockUnavailable()
+            raw.status !in 200..299 -> throw LuneApiError.fromHttp(raw.status, raw.body)
+        }
+        val res = runCatching { json.decodeFromString<AirlockPairResponse>(raw.body) }
+            .getOrElse { throw LuneApiError.DecodingError(it.message ?: "unknown") }
+        if (res.deviceToken.isBlank()) throw LuneApiError.DecodingError("missing device_token")
+        val device = AirlockDeviceCredential(
+            origin = origin,
+            deviceId = res.deviceId,
+            deviceToken = res.deviceToken,
+            label = res.label,
+            pending = res.pending,
+            pendingSignInCode = code,
+            pairedAtEpochMs = nowMs(),
+        )
+        tokenStore.saveAirlockDevice(device)
+        airlockDevice = device
+        return res
+    }
+
+    /**
+     * Checks this device's admission with `GET /api/v1/system/info`. Throws
+     * [LuneApiError.NetworkError] when the server cannot be reached, so a dropped connection is never
+     * mistaken for a removed device.
+     */
+    suspend fun airlockAdmission(): AirlockAdmission {
+        val raw = executeRaw("GET", "/api/v1/system/info", emptyList(), null, null, quietAirlock = true)
+        return when {
+            raw.status in 200..299 -> AirlockAdmission.ADMITTED
+            Airlock.isDeviceRevoked(raw.status, raw.airlockError, raw.body) -> AirlockAdmission.REVOKED
+            raw.status == 404 -> AirlockAdmission.REJECTED
+            Airlock.isPendingApproval(raw.status, raw.airlockError, raw.body) -> AirlockAdmission.PENDING
+            else -> AirlockAdmission.UNKNOWN
+        }
+    }
+
+    /**
+     * One-code sign-in: exchanges the pairing code this device paired with for a Lune session.
+     * Fails with [LuneApiError.PairTicketInvalid], [LuneApiError.PairTicketWrongDevice],
+     * [LuneApiError.AccountDisabled] (from `X-Lune-Pair-Error`) or [LuneApiError.RateLimited].
+     */
+    suspend fun redeemPairCode(code: String, clientName: String?): TokenResponse {
+        val token: TokenResponse = send(
+            method = "POST",
+            path = "/api/v1/auth/pair/redeem",
+            body = PairRedeemRequest(code = code, clientKind = "app", clientName = clientName?.take(64)),
+            authenticated = false,
+        )
+        applyTokenResponse(token)
+        return token
+    }
+
+    private fun onAirlockSignal(signal: AirlockSignal, device: AirlockDeviceCredential) {
+        when (signal) {
+            AirlockSignal.DEVICE_REVOKED -> onAirlockDeviceRevoked(device)
+            // Confirmed against a core endpoint first: a stray plain-text 404 from an image or an
+            // expired stream pass must never unpair the TV.
+            AirlockSignal.SUSPECT_REMOVED, AirlockSignal.PENDING_APPROVAL -> scheduleAirlockProbe()
+        }
+    }
+
+    /**
+     * Definitive removal. The token is dropped from memory at once (so no further request carries
+     * it) and only if it is still the current one, so a freshly re-paired token is never touched.
+     */
+    private fun onAirlockDeviceRevoked(device: AirlockDeviceCredential) {
+        val cleared = synchronized(airlockLock) {
+            if (airlockDevice?.deviceToken == device.deviceToken) {
+                airlockDevice = null
+                true
+            } else {
+                false
+            }
+        }
+        if (!cleared) return
+        backgroundScope.launch {
+            if (airlockDevice == null) tokenStore.clearAirlockDevice(device.origin)
+            onAirlockDeviceRemoved?.invoke()
+        }
+    }
+
+    private fun scheduleAirlockProbe() {
+        val device = airlockDevice ?: return
+        val now = nowMs()
+        if (now - lastAirlockProbeAtMs < AIRLOCK_PROBE_MIN_INTERVAL_MS) return
+        if (!airlockProbeRunning.compareAndSet(false, true)) return
+        lastAirlockProbeAtMs = now
+        backgroundScope.launch {
+            try {
+                val admission = try {
+                    airlockAdmission()
+                } catch (_: LuneApiError.NetworkError) {
+                    return@launch
+                }
+                // Re-paired or forgotten meanwhile: this answer is about a token we no longer use.
+                if (airlockDevice?.deviceToken != device.deviceToken) return@launch
+                when (admission) {
+                    // REVOKED was already handled by the interceptor (it acts even on quiet checks).
+                    AirlockAdmission.REVOKED -> Unit
+                    AirlockAdmission.REJECTED -> {
+                        forgetAirlockDevice()
+                        onAirlockDeviceRemoved?.invoke()
+                    }
+                    AirlockAdmission.PENDING -> onAirlockPendingApproval?.invoke()
+                    AirlockAdmission.ADMITTED, AirlockAdmission.UNKNOWN -> Unit
+                }
+            } finally {
+                airlockProbeRunning.set(false)
+            }
+        }
     }
 
     suspend fun saveServerUrl(url: String) {
@@ -650,6 +853,7 @@ class LuneClient(
         try {
             deferred.await()
         } catch (t: Throwable) {
+            // Only Lune answers 401 (the Airlock revokes with 410), so a 401 here is the session.
             if (t is LuneApiError && t.httpStatus == 401) {
                 setCredentials(null)
                 onSessionInvalidated?.invoke()
@@ -665,7 +869,12 @@ class LuneClient(
     private suspend fun sendUnauthenticatedRefresh(refreshToken: String): TokenResponse {
         val bodyStr = json.encodeToString(RefreshRequest(refreshToken))
         val raw = executeRaw("POST", "/api/v1/auth/refresh", emptyList(), bodyStr, null)
-        if (raw.status !in 200..299) throw LuneApiError.fromHttp(raw.status, raw.body, totpRequiredHeader = raw.totpRequired)
+        if (raw.status !in 200..299) {
+            throw LuneApiError.fromHttp(
+                raw.status, raw.body, totpRequiredHeader = raw.totpRequired, retryAfterHeader = raw.retryAfter,
+                airlockErrorHeader = raw.airlockError,
+            )
+        }
         return runCatching { json.decodeFromString<TokenResponse>(raw.body) }
             .getOrElse { throw LuneApiError.DecodingError(it.message ?: "unknown") }
     }
@@ -718,12 +927,17 @@ class LuneClient(
         var raw = executeRaw(method, path, queryParams, bodyJson, bearer)
         // A PIN / owner-approval 401 is answered by the user, not by refreshing tokens.
         val isPinChallenge = raw.status == 401 && (raw.profileAuthError != null || raw.pinRequired)
+        // The Airlock never answers 401 (revocation is 410), so any other 401 is an expired session.
         if (authenticated && raw.status == 401 && !isPinChallenge && credentials != null) {
             val freshToken = validAccessToken(forceRefresh = true)
             raw = executeRaw(method, path, queryParams, bodyJson, freshToken)
         }
         if (raw.status !in 200..299) {
-            throw LuneApiError.fromHttp(raw.status, raw.body, isDeviceTokenPoll, raw.totpRequired, raw.profileAuthError, raw.pinRequired)
+            throw LuneApiError.fromHttp(
+                raw.status, raw.body, isDeviceTokenPoll, raw.totpRequired, raw.profileAuthError, raw.pinRequired, raw.retryAfter,
+                airlockErrorHeader = raw.airlockError,
+                pairErrorHeader = raw.pairError,
+            )
         }
         return raw.body
     }
@@ -734,6 +948,9 @@ class LuneClient(
         val totpRequired: Boolean,
         val profileAuthError: String? = null,
         val pinRequired: Boolean = false,
+        val retryAfter: String? = null,
+        val airlockError: String? = null,
+        val pairError: String? = null,
     )
 
     private suspend fun executeRaw(
@@ -742,6 +959,7 @@ class LuneClient(
         queryParams: List<Pair<String, String>>,
         bodyJson: String?,
         bearerToken: String?,
+        quietAirlock: Boolean = false,
     ): RawResponse = withContext(Dispatchers.IO) {
         val parsedBase = baseUrl.toHttpUrlOrNull() ?: throw LuneApiError.InvalidServerUrl(baseUrl)
         val urlBuilder: HttpUrl.Builder = parsedBase.newBuilder()
@@ -760,6 +978,7 @@ class LuneClient(
             .header("Accept", "application/json")
             .apply {
                 if (bearerToken != null) header("Authorization", "Bearer $bearerToken")
+                if (quietAirlock) tag(AirlockInterceptor.Quiet::class.java, AirlockInterceptor.Quiet)
             }
             .build()
         try {
@@ -773,6 +992,9 @@ class LuneClient(
                     totpRequired = totpHeader,
                     profileAuthError = response.header("X-Lune-Profile-Auth-Error")?.trim()?.takeIf { it.isNotEmpty() },
                     pinRequired = response.header("X-Lune-PIN-Required")?.trim().equals("true", ignoreCase = true),
+                    retryAfter = response.header("Retry-After"),
+                    airlockError = response.header(Airlock.AIRLOCK_ERROR_HEADER)?.trim()?.takeIf { it.isNotEmpty() },
+                    pairError = response.header(Airlock.PAIR_ERROR_HEADER)?.trim()?.takeIf { it.isNotEmpty() },
                 )
             }
         } catch (e: IOException) {
@@ -781,6 +1003,9 @@ class LuneClient(
     }
 
     companion object {
+        /** At most one background admission check per 30 s, however many requests 404. */
+        const val AIRLOCK_PROBE_MIN_INTERVAL_MS = 30_000L
+
         fun normalizeBaseUrl(raw: String): String = raw.trim().trimEnd('/')
 
         fun parseServerUrl(rawInput: String): String {

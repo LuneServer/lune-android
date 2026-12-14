@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
@@ -73,6 +74,7 @@ import dev.luneserver.lune.tv.together.WatchTogetherCoordinator
 import dev.luneserver.lune.tv.together.WatchTogetherJoinScreen
 import dev.luneserver.lune.tv.together.WatchTogetherPeopleScreen
 import dev.luneserver.lune.tv.together.WatchTogetherSession
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.coroutines.launch
 
 // Exact ISO 639-1 language codes & labels matching `lune`, `lune-web`, and `lune-apple` (`PreferenceLanguage`).
@@ -148,6 +150,7 @@ fun SettingsScreen(
     var subScreen by remember { mutableStateOf<SettingsSubScreen?>(null) }
     var activePicker by remember { mutableStateOf<SettingsPicker?>(null) }
     var showAbout by remember { mutableStateOf(false) }
+    var confirmForgetServer by remember { mutableStateOf(false) }
     var invitePolicy by remember { mutableStateOf<TogetherInvitePolicy?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -581,6 +584,33 @@ fun SettingsScreen(
                         }
                     }
 
+                    item(key = "server_group") {
+                        val host = authenticated?.serverUrl?.let(::serverHost).orEmpty()
+                        SettingsGroup(
+                            title = "Server",
+                            footer = if (authSession.isAirlockPaired) {
+                                "Signing out keeps this TV paired. Forgetting the server removes the pairing, so you’d need a new code to come back."
+                            } else {
+                                null
+                            },
+                        ) {
+                            if (authSession.isAirlockPaired) {
+                                FormActionRow(
+                                    title = "This device is paired with $host",
+                                    subtitle = "Secured by Lune Airlock",
+                                    icon = Icons.Filled.Lock,
+                                    enabled = false,
+                                    onClick = {},
+                                )
+                            }
+                            FormActionRow(
+                                title = "Forget This Server",
+                                titleColor = colors.danger,
+                                onClick = { confirmForgetServer = true },
+                            )
+                        }
+                    }
+
                     item(key = "about_group") {
                         SettingsGroup(title = "About") {
                             FormActionRow(
@@ -646,6 +676,27 @@ fun SettingsScreen(
         null -> Unit
     }
 
+    if (confirmForgetServer) {
+        val host = authenticated?.serverUrl?.let(::serverHost) ?: "this server"
+        val paired = authSession.isAirlockPaired
+        LuneAlert(
+            title = "Forget $host?",
+            message = if (paired) {
+                "This TV will sign out and remove its pairing. To use $host again, you’ll need a new pairing code from your phone."
+            } else {
+                "This TV will sign out and forget the server address."
+            },
+            onDismiss = { confirmForgetServer = false },
+            actions = listOf(
+                AlertAction("Cancel", primary = true) { confirmForgetServer = false },
+                AlertAction("Forget Server", destructive = true) {
+                    confirmForgetServer = false
+                    scope.launch { authSession.forgetServer() }
+                },
+            ),
+        )
+    }
+
     if (showAbout) {
         val tagline = authenticated?.systemInfo?.tagline?.takeIf { it.isNotBlank() } ?: "Your universe. Your media."
         LuneAlert(
@@ -658,5 +709,8 @@ fun SettingsScreen(
 }
 
 private enum class SettingsSubScreen { JoinTogether, TogetherPeople, AvatarPicker }
+
+private fun serverHost(url: String): String =
+    url.toHttpUrlOrNull()?.host?.takeIf { it.isNotBlank() } ?: url
 
 private fun appVersionLabel(): String = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
