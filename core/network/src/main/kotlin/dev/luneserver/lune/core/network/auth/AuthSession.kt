@@ -3,7 +3,10 @@ package dev.luneserver.lune.core.network.auth
 import android.os.Build
 import dev.luneserver.lune.core.network.client.LuneApiError
 import dev.luneserver.lune.core.network.client.LuneClient
+import dev.luneserver.lune.core.network.gate.AirlockCode
+import dev.luneserver.lune.core.network.gate.AirlockPollSchedule
 import dev.luneserver.lune.core.network.models.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -11,7 +14,18 @@ import kotlinx.coroutines.flow.asStateFlow
 sealed interface AuthState {
     data object Loading : AuthState
     data class NeedsServer(val lastServerUrl: String = "") : AuthState
-    data class NeedsAuth(val serverUrl: String, val systemInfo: SystemInfo) : AuthState
+
+    /**
+     * The server answered with Airlock's stealth `404`: this device must be admitted with a pairing
+     * code first. [deviceRemoved] means a token that used to work was revoked or expired.
+     */
+    data class NeedsGatePairing(val serverUrl: String, val deviceRemoved: Boolean = false) : AuthState
+
+    /** Paired at the gate; the server admin still has to approve this device. */
+    data class AwaitingGateApproval(val serverUrl: String, val deviceLabel: String) : AuthState
+
+    /** [notice] explains why a one-code sign-in fell back to the normal sign-in screens. */
+    data class NeedsAuth(val serverUrl: String, val systemInfo: SystemInfo, val notice: String? = null) : AuthState
     data class Authenticated(
         val serverUrl: String,
         val systemInfo: SystemInfo,
@@ -20,7 +34,11 @@ sealed interface AuthState {
     ) : AuthState
 }
 
-class AuthSession(val client: LuneClient) {
+class AuthSession(
+    val client: LuneClient,
+    /** The name this device pairs under at the gate (e.g. the TV's own "Living Room TV" name). */
+    private val gateDeviceNameProvider: (() -> String)? = null,
+) {
     private val _state = MutableStateFlow<AuthState>(AuthState.Loading)
     val state: StateFlow<AuthState> = _state.asStateFlow()
 
@@ -73,11 +91,25 @@ class AuthSession(val client: LuneClient) {
     val deviceClientName: String
         get() = "${Build.MANUFACTURER} ${Build.MODEL} (Android TV)".trim()
 
+    val gateDeviceName: String
+        get() = (gateDeviceNameProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() } ?: deviceClientName).take(64)
+
+    /** True while this device reaches its server through Airlock with a stored device token. */
+    val isGatePaired: Boolean get() = client.gateDevice != null
+
     init {
         client.onSessionInvalidated = {
             val info = currentSystemInfo
             val url = client.baseUrl
             _state.value = if (info != null) AuthState.NeedsAuth(url, info) else AuthState.NeedsServer(url)
+        }
+        client.onGateDeviceRemoved = { handleGateDeviceRemoved() }
+        client.onGatePendingApproval = {
+            val label = client.gateDevice?.label.orEmpty()
+            if (_state.value !is AuthState.AwaitingGateApproval) {
+                if (_state.value is AuthState.Authenticated) runCatching { willEndServerSession?.invoke() }
+                _state.value = AuthState.AwaitingGateApproval(client.baseUrl, label)
+            }
         }
     }
 
@@ -86,15 +118,31 @@ class AuthSession(val client: LuneClient) {
         val creds = client.loadStoredCredentials()
         val storedUrl = client.baseUrl
         if (creds == null) {
+            if (client.gateDevice != null) {
+                // Paired at the gate but not signed in yet (e.g. restarted while awaiting approval).
+                try {
+                    resolveServerAccess(storedUrl)
+                } catch (_: Throwable) {
+                    _state.value = AuthState.NeedsServer(storedUrl)
+                }
+                return
+            }
             _state.value = AuthState.NeedsServer(if (storedUrl.startsWith("http")) storedUrl else "")
             return
         }
+        // Captured first: a background removal check may clear the token while this runs.
+        val hadGateToken = client.gateDevice != null
         try {
             val info = client.systemInfo()
             val me = client.me()
             _state.value = AuthState.Authenticated(client.baseUrl, info, me.user, me.session)
+        } catch (_: LuneApiError.GatePendingApproval) {
+            _state.value = AuthState.AwaitingGateApproval(client.baseUrl, client.gateDevice?.label.orEmpty())
         } catch (e: LuneApiError) {
-            if (e.httpStatus == 401 || e is LuneApiError.Unauthenticated) {
+            if (isGateStealth404(e)) {
+                // Keep the session: once re-paired it may still be valid.
+                _state.value = gatePairingState(client.baseUrl, hadGateToken)
+            } else if (e.httpStatus == 401 || e is LuneApiError.Unauthenticated) {
                 client.setCredentials(null)
                 val info = runCatching { client.systemInfo() }.getOrNull()
                 _state.value = if (info != null) {
@@ -110,13 +158,168 @@ class AuthSession(val client: LuneClient) {
         }
     }
 
-    suspend fun connectServer(rawUrl: String): SystemInfo {
+    /**
+     * Connects to [rawUrl]. A plain `404` here means an Airlock gate that has not admitted this
+     * device (or a device that was removed), so the next state is the pairing-code screen.
+     */
+    suspend fun connectServer(rawUrl: String): AuthState {
         val parsed = LuneClient.parseServerUrl(rawUrl)
         client.setBaseUrl(parsed)
-        val info = client.systemInfo()
-        client.saveServerUrl(parsed)
-        _state.value = AuthState.NeedsAuth(parsed, info)
-        return info
+        client.loadGateDevice()
+        resolveServerAccess(parsed)
+        return _state.value
+    }
+
+    private suspend fun resolveServerAccess(url: String) {
+        val hadGateToken = client.gateDevice != null
+        try {
+            val info = client.systemInfo()
+            client.saveServerUrl(url)
+            val device = client.gateDevice
+            if (device?.pendingSignInCode != null) {
+                if (device.pending) client.updateGateDevice { it.copy(pending = false) }
+                finishGateSignIn(info)
+            } else {
+                _state.value = AuthState.NeedsAuth(url, info)
+            }
+        } catch (_: LuneApiError.GatePendingApproval) {
+            client.saveServerUrl(url)
+            _state.value = AuthState.AwaitingGateApproval(url, client.gateDevice?.label.orEmpty())
+        } catch (e: LuneApiError) {
+            if (!isGateStealth404(e)) throw e
+            client.saveServerUrl(url)
+            _state.value = gatePairingState(url, hadGateToken)
+        }
+    }
+
+    /** A clean HTTP 404 from a core endpoint (never a network error): Airlock is in the way. */
+    private fun isGateStealth404(e: LuneApiError): Boolean =
+        e.httpStatus == 404 && e !is LuneApiError.NetworkError
+
+    /** After a stealth 404: a stored token that stopped working means this device was removed. */
+    private suspend fun gatePairingState(url: String, hadToken: Boolean): AuthState.NeedsGatePairing {
+        if (hadToken) client.forgetGateDevice()
+        return AuthState.NeedsGatePairing(url, deviceRemoved = hadToken)
+    }
+
+    /**
+     * Pairs this device at the gate with [rawCode], then signs in with the same code. Throws
+     * [LuneApiError.GateCodeRejected], [LuneApiError.GateDeviceLimit], [LuneApiError.GateUnavailable]
+     * or [LuneApiError.NetworkError] for the screen to show.
+     */
+    suspend fun pairWithCode(rawCode: String) {
+        val code = AirlockCode.normalize(rawCode)
+        if (code.length !in AirlockCode.MIN_LENGTH..AirlockCode.MAX_LENGTH) throw LuneApiError.GateCodeRejected()
+        val url = client.baseUrl
+        val existing = client.gateDevice
+        if (existing != null && existing.pendingSignInCode == code) {
+            // Already admitted with this code (the sign-in step dropped): the code is spent at the
+            // gate, so resume instead of pairing again.
+            resolveServerAccess(url)
+            return
+        }
+        val res = client.gatePair(code, gateDeviceName)
+        if (res.pending) {
+            _state.value = AuthState.AwaitingGateApproval(url, res.label)
+        } else {
+            finishGateSignIn(info = null)
+        }
+    }
+
+    /**
+     * Polls gently (5 → 10 s, backing off to 30 s while offline) until the admin approves this
+     * device, then signs in with the stored pairing code. Run it only while the waiting screen is
+     * visible; cancelling stops polling.
+     */
+    suspend fun awaitGateApproval(sleep: suspend (Long) -> Unit = { delay(it) }) {
+        var pendingChecks = 0
+        var failures = 0
+        while (true) {
+            sleep(AirlockPollSchedule.delayMs(pendingChecks, failures))
+            if (client.gateDevice == null) {
+                _state.value = AuthState.NeedsGatePairing(client.baseUrl, deviceRemoved = false)
+                return
+            }
+            val admission = try {
+                client.gateAdmission()
+            } catch (_: LuneApiError.NetworkError) {
+                null
+            }
+            when (admission) {
+                GateAdmission.ADMITTED -> {
+                    client.updateGateDevice { it.copy(pending = false) }
+                    try {
+                        finishGateSignIn(info = null)
+                        return
+                    } catch (_: LuneApiError.NetworkError) {
+                        failures++ // approved, but the sign-in call dropped: try again
+                    }
+                }
+                GateAdmission.PENDING -> {
+                    pendingChecks++
+                    failures = 0
+                }
+                GateAdmission.REJECTED -> {
+                    client.forgetGateDevice()
+                    _state.value = AuthState.NeedsGatePairing(client.baseUrl, deviceRemoved = true)
+                    return
+                }
+                GateAdmission.UNKNOWN, null -> failures++
+            }
+        }
+    }
+
+    /**
+     * Completes the one-code sign-in after gate admission. When redeeming fails (expired ticket,
+     * server restart, older server) the device token is kept and the user lands on the normal
+     * sign-in screens, or straight back in if an earlier session is still valid.
+     */
+    private suspend fun finishGateSignIn(info: SystemInfo?) {
+        val url = client.baseUrl
+        val code = client.gateDevice?.pendingSignInCode
+        var notice: String? = null
+        if (code != null) {
+            try {
+                val token = client.redeemPairCode(code, gateDeviceName)
+                client.updateGateDevice { it.copy(pendingSignInCode = null) }
+                completeAuthentication(token)
+                return
+            } catch (e: LuneApiError.NetworkError) {
+                throw e // keep the code for another try
+            } catch (_: LuneApiError) {
+                client.updateGateDevice { it.copy(pendingSignInCode = null) }
+                notice = "This TV is connected. Finish signing in below."
+            }
+        }
+        val resolvedInfo = info ?: client.systemInfo()
+        if (client.currentCredentials() != null) {
+            try {
+                val me = client.me()
+                _state.value = AuthState.Authenticated(url, resolvedInfo, me.user, me.session)
+                return
+            } catch (e: LuneApiError) {
+                if (e is LuneApiError.NetworkError) throw e
+                client.setCredentials(null)
+            }
+        }
+        _state.value = AuthState.NeedsAuth(url, resolvedInfo, notice)
+    }
+
+    /** Leaves the gate pairing / approval screens without forgetting anything. */
+    fun cancelGatePairing() {
+        _state.value = AuthState.NeedsServer(client.baseUrl)
+    }
+
+    /** Drops a pending admission (e.g. the wrong code was used) and returns to the code screen. */
+    suspend fun restartGatePairing() {
+        client.forgetGateDevice()
+        _state.value = AuthState.NeedsGatePairing(client.baseUrl)
+    }
+
+    private suspend fun handleGateDeviceRemoved() {
+        if (_state.value is AuthState.NeedsGatePairing) return
+        if (_state.value is AuthState.Authenticated) runCatching { willEndServerSession?.invoke() }
+        _state.value = AuthState.NeedsGatePairing(client.baseUrl, deviceRemoved = true)
     }
 
     suspend fun completeAuthentication(token: TokenResponse) {
@@ -203,5 +406,20 @@ class AuthSession(val client: LuneClient) {
     suspend fun signOutAndSwitchServer() {
         signOut()
         switchServer()
+    }
+
+    /**
+     * Removes this server from the device: signs out, then deletes its Airlock device token and the
+     * saved address. Re-adding it needs a new pairing code.
+     */
+    suspend fun forgetServer() {
+        if (client.currentCredentials() != null) {
+            signOut()
+        } else {
+            runCatching { willEndServerSession?.invoke() }
+        }
+        client.forgetGateDevice()
+        client.saveServerUrl("")
+        _state.value = AuthState.NeedsServer("")
     }
 }

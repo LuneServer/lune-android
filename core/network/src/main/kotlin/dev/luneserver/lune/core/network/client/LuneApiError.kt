@@ -53,6 +53,22 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
     class ProfileAuth(val challenge: ProfileAuthChallenge, detail: String) : LuneApiError(detail, 401)
     class HttpError(status: Int, val code: String?, message: String) : LuneApiError(message, status)
     class NetworkError(cause: Throwable) : LuneApiError(cause.message ?: "Network error")
+
+    // ── Lune Airlock (lune-gate) ─────────────────────────────────────────────
+    /** `POST /_gate/pair` → 404: wrong, expired, already used, or locked out after too many tries. */
+    class GateCodeRejected : LuneApiError(
+        "That code didn’t work. Codes only last a few minutes and work once, so get a new one on your phone.",
+        404,
+    )
+    /** `POST /_gate/pair` → 403: the account already has its maximum number of devices. */
+    class GateDeviceLimit : LuneApiError(
+        "This account has reached its device limit. Remove an old device in Lune on your phone, then try again.",
+        403,
+    )
+    /** `POST /_gate/pair` → 503: the gate could not save the new device. */
+    class GateUnavailable : LuneApiError("The server couldn’t add this TV right now. Try again in a moment.", 503)
+    /** `403 {"error":"pending_approval"}`: paired, waiting for the server admin. */
+    class GatePendingApproval : LuneApiError("Waiting for the server owner to approve this TV.", 403)
     class DecodingError(detail: String) : LuneApiError("Failed to parse server response: $detail")
 
     companion object {
@@ -97,6 +113,9 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
                     "slow_down" -> return SlowDown()
                     "expired_token", "access_denied" -> return ExpiredToken()
                 }
+            }
+            if (status == 403 && code.equals("pending_approval", ignoreCase = true)) {
+                return GatePendingApproval()
             }
             if (status == 401) {
                 ProfileAuthChallenge.fromHeader(profileAuthHeader)?.let { return ProfileAuth(it, msg) }
