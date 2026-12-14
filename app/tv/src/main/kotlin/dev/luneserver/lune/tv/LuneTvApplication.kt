@@ -34,7 +34,7 @@ class AppContainer(context: Context) {
     val tokenStore = EncryptedTokenStore(context)
     val client = LuneClient(initialBaseUrl = "http://localhost:5863", tokenStore = tokenStore)
     // Airlock pairs this TV under its own name ("Living Room TV"), set in Android TV's Device Preferences.
-    val authSession = AuthSession(client, gateDeviceNameProvider = {
+    val authSession = AuthSession(client, airlockDeviceNameProvider = {
         runCatching { Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME) }
             .getOrNull().orEmpty()
     })

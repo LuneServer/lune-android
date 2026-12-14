@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import dev.luneserver.lune.core.network.models.GateDeviceCredential
+import dev.luneserver.lune.core.network.models.AirlockDeviceCredential
 import dev.luneserver.lune.core.network.models.StoredCredentials
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -17,9 +17,9 @@ interface TokenStore {
     suspend fun saveServerUrl(url: String)
 
     /** Airlock device token for [origin] (`scheme://host:port`). Survives [clear] (sign-out). */
-    suspend fun loadGateDevice(origin: String): GateDeviceCredential?
-    suspend fun saveGateDevice(device: GateDeviceCredential)
-    suspend fun clearGateDevice(origin: String)
+    suspend fun loadAirlockDevice(origin: String): AirlockDeviceCredential?
+    suspend fun saveAirlockDevice(device: AirlockDeviceCredential)
+    suspend fun clearAirlockDevice(origin: String)
 }
 
 class EncryptedTokenStore(context: Context) : TokenStore {
@@ -63,29 +63,29 @@ class EncryptedTokenStore(context: Context) : TokenStore {
         prefs.edit().putString(KEY_SERVER_URL, url).apply()
     }
 
-    override suspend fun loadGateDevice(origin: String): GateDeviceCredential? {
-        val raw = prefs.getString(gateKey(origin), null) ?: return null
-        return runCatching { json.decodeFromString<GateDeviceCredential>(raw) }.getOrNull()
+    override suspend fun loadAirlockDevice(origin: String): AirlockDeviceCredential? {
+        val raw = prefs.getString(airlockKey(origin), null) ?: return null
+        return runCatching { json.decodeFromString<AirlockDeviceCredential>(raw) }.getOrNull()
             ?.takeIf { it.origin == origin }
     }
 
-    override suspend fun saveGateDevice(device: GateDeviceCredential) {
+    override suspend fun saveAirlockDevice(device: AirlockDeviceCredential) {
         // commit(): the token is minted once and the pairing code is single-use, so it must not be lost.
-        prefs.edit().putString(gateKey(device.origin), json.encodeToString(device)).commit()
+        prefs.edit().putString(airlockKey(device.origin), json.encodeToString(device)).commit()
     }
 
-    override suspend fun clearGateDevice(origin: String) {
-        prefs.edit().remove(gateKey(origin)).commit()
+    override suspend fun clearAirlockDevice(origin: String) {
+        prefs.edit().remove(airlockKey(origin)).commit()
     }
 
-    private fun gateKey(origin: String) = KEY_GATE_PREFIX + origin
+    private fun airlockKey(origin: String) = KEY_AIRLOCK_PREFIX + origin
 
     companion object {
         private const val PREFS_NAME = "lune_secure_credentials"
         private const val PREFS_NAME_FALLBACK = "lune_credentials_fallback"
         private const val KEY_CREDENTIALS = "credentials_json"
         private const val KEY_SERVER_URL = "server_url"
-        private const val KEY_GATE_PREFIX = "gate_device::"
+        private const val KEY_AIRLOCK_PREFIX = "airlock_device::"
     }
 }
 
@@ -106,13 +106,13 @@ class InMemoryTokenStore : TokenStore {
         serverUrl = url
     }
 
-    private val gateDevices = mutableMapOf<String, GateDeviceCredential>()
+    private val airlockDevices = mutableMapOf<String, AirlockDeviceCredential>()
 
-    override suspend fun loadGateDevice(origin: String): GateDeviceCredential? = gateDevices[origin]
-    override suspend fun saveGateDevice(device: GateDeviceCredential) {
-        gateDevices[device.origin] = device
+    override suspend fun loadAirlockDevice(origin: String): AirlockDeviceCredential? = airlockDevices[origin]
+    override suspend fun saveAirlockDevice(device: AirlockDeviceCredential) {
+        airlockDevices[device.origin] = device
     }
-    override suspend fun clearGateDevice(origin: String) {
-        gateDevices.remove(origin)
+    override suspend fun clearAirlockDevice(origin: String) {
+        airlockDevices.remove(origin)
     }
 }

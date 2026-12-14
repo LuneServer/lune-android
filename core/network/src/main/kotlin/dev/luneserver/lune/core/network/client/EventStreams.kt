@@ -1,6 +1,6 @@
 package dev.luneserver.lune.core.network.client
 
-import dev.luneserver.lune.core.network.gate.Airlock
+import dev.luneserver.lune.core.network.airlock.Airlock
 import dev.luneserver.lune.core.network.models.ServerEvent
 import dev.luneserver.lune.core.network.models.TogetherCloseReason
 import dev.luneserver.lune.core.network.models.TogetherRoom
@@ -113,7 +113,7 @@ fun LuneClient.eventStream(): Flow<ServerEvent> = flow {
             runCall(call) { response ->
                 when {
                     response.code == 404 -> StreamOutcome.Finished
-                    // 410 device_revoked: the gate removed this device; reconnecting cannot help.
+                    // 410 device_revoked: the Airlock removed this device; reconnecting cannot help.
                     Airlock.isDeviceRevoked(response) -> StreamOutcome.Finished
                     response.code == 401 -> if (forceRefresh) StreamOutcome.Finished else StreamOutcome.RetryWithRefresh
                     !response.isSuccessful -> StreamOutcome.Retry
@@ -133,7 +133,7 @@ fun LuneClient.eventStream(): Flow<ServerEvent> = flow {
             throw e
         } catch (_: LuneApiError.Unauthenticated) {
             StreamOutcome.Finished
-        } catch (_: LuneApiError.GateDeviceRevoked) {
+        } catch (_: LuneApiError.AirlockDeviceRevoked) {
             StreamOutcome.Finished
         } catch (_: Exception) {
             StreamOutcome.Retry

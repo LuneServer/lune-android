@@ -54,7 +54,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Icon
 import dev.luneserver.lune.core.network.auth.AuthSession
 import dev.luneserver.lune.core.network.client.LuneApiError
-import dev.luneserver.lune.core.network.gate.AirlockCode
+import dev.luneserver.lune.core.network.airlock.AirlockCode
 import dev.luneserver.lune.core.ui.brand.LuneLockup
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
 import dev.luneserver.lune.core.ui.components.LunePrimaryButton
@@ -73,7 +73,7 @@ private const val CODE_INPUT_MAX = 16
  * code from the user's phone. The same code also signs in, so the family types one code, once.
  */
 @Composable
-fun GatePairingScreen(
+fun AirlockPairingScreen(
     authSession: AuthSession,
     serverUrl: String,
     deviceRemoved: Boolean,
@@ -102,7 +102,7 @@ fun GatePairingScreen(
                 errorMessage = "Couldn’t reach $host. Check this TV’s internet connection and try again."
             } catch (e: Throwable) {
                 errorMessage = e.message ?: "Pairing failed. Try again."
-                if (e is LuneApiError.GateCodeRejected) code = ""
+                if (e is LuneApiError.AirlockCodeRejected) code = ""
             } finally {
                 pairing = false
             }
@@ -203,7 +203,7 @@ fun GatePairingScreen(
 
 /** Paired with a code, but the server owner has to approve this TV first. Polls while visible. */
 @Composable
-fun GateApprovalScreen(
+fun AirlockApprovalScreen(
     authSession: AuthSession,
     serverUrl: String,
     deviceLabel: String,
@@ -221,7 +221,7 @@ fun GateApprovalScreen(
         try {
             // Only while the screen is on: backgrounding the app pauses polling.
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                authSession.awaitGateApproval()
+                authSession.awaitAirlockApproval()
             }
         } catch (e: CancellationException) {
             throw e
@@ -263,7 +263,7 @@ fun GateApprovalScreen(
             }
             LuneGlassButton(
                 text = "Use a Different Code",
-                onClick = { scope.launch { authSession.restartGatePairing() } },
+                onClick = { scope.launch { authSession.restartAirlockPairing() } },
             )
             LuneGlassButton(text = "Change Server", onClick = onChangeServer)
         }

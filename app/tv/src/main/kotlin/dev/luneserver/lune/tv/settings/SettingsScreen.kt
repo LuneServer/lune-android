@@ -588,13 +588,13 @@ fun SettingsScreen(
                         val host = authenticated?.serverUrl?.let(::serverHost).orEmpty()
                         SettingsGroup(
                             title = "Server",
-                            footer = if (authSession.isGatePaired) {
+                            footer = if (authSession.isAirlockPaired) {
                                 "Signing out keeps this TV paired. Forgetting the server removes the pairing, so you’d need a new code to come back."
                             } else {
                                 null
                             },
                         ) {
-                            if (authSession.isGatePaired) {
+                            if (authSession.isAirlockPaired) {
                                 FormActionRow(
                                     title = "This device is paired with $host",
                                     subtitle = "Secured by Lune Airlock",
@@ -678,7 +678,7 @@ fun SettingsScreen(
 
     if (confirmForgetServer) {
         val host = authenticated?.serverUrl?.let(::serverHost) ?: "this server"
-        val paired = authSession.isGatePaired
+        val paired = authSession.isAirlockPaired
         LuneAlert(
             title = "Forget $host?",
             message = if (paired) {

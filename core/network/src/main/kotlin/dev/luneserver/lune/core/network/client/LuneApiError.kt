@@ -1,6 +1,6 @@
 package dev.luneserver.lune.core.network.client
 
-import dev.luneserver.lune.core.network.gate.Airlock
+import dev.luneserver.lune.core.network.airlock.Airlock
 import dev.luneserver.lune.core.network.models.ProfileSwitchRequirement
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -55,26 +55,26 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
     class HttpError(status: Int, val code: String?, message: String) : LuneApiError(message, status)
     class NetworkError(cause: Throwable) : LuneApiError(cause.message ?: "Network error")
 
-    // ── Lune Airlock (lune-gate) ─────────────────────────────────────────────
+    // ── Lune Airlock (lune-airlock) ──────────────────────────────────────────
     /**
-     * `POST /_gate/pair` → 404: wrong, expired (10 min), already used, or this network is locked out
-     * for 10 minutes after 10 wrong codes. The gate makes these indistinguishable on purpose.
+     * `POST /_airlock/pair` → 404: wrong, expired (10 min), already used, or this network is locked out
+     * for 10 minutes after 10 wrong codes. The Airlock makes these indistinguishable on purpose.
      */
-    class GateCodeRejected : LuneApiError(
+    class AirlockCodeRejected : LuneApiError(
         "That code didn’t work. Check it, or get a new one on your phone: codes last 10 minutes and work once. After several wrong tries, wait 10 minutes.",
         404,
     )
-    /** `POST /_gate/pair` → 403: device limit. The code is not used up, so it can be retried. */
-    class GateDeviceLimit : LuneApiError(
+    /** `POST /_airlock/pair` → 403: device limit. The code is not used up, so it can be retried. */
+    class AirlockDeviceLimit : LuneApiError(
         "This account has reached its device limit. Remove an old device in Lune on your phone, then try this same code again.",
         403,
     )
-    /** `POST /_gate/pair` → 503: the gate could not save the new device. */
-    class GateUnavailable : LuneApiError("The server couldn’t add this TV right now. Try again in a moment.", 503)
-    /** `403` + `X-Lune-Gate-Error: pending_approval`: paired, waiting for the server admin. */
-    class GatePendingApproval : LuneApiError("Waiting for the server owner to approve this TV.", 403)
-    /** `410` + `X-Lune-Gate-Error: device_revoked`: the gate removed this device. */
-    class GateDeviceRevoked : LuneApiError("This TV was removed from the server. Pair it again with a new code.", 410)
+    /** `POST /_airlock/pair` → 503: the Airlock could not save the new device. */
+    class AirlockUnavailable : LuneApiError("The server couldn’t add this TV right now. Try again in a moment.", 503)
+    /** `403` + `X-Lune-Airlock-Error: pending_approval`: paired, waiting for the server admin. */
+    class AirlockPendingApproval : LuneApiError("Waiting for the server owner to approve this TV.", 403)
+    /** `410` + `X-Lune-Airlock-Error: device_revoked`: the Airlock removed this device. */
+    class AirlockDeviceRevoked : LuneApiError("This TV was removed from the server. Pair it again with a new code.", 410)
     /** Redeem `X-Lune-Pair-Error: pair_ticket_invalid` (400): unknown, expired or already used. */
     class PairTicketInvalid : LuneApiError("That pairing code can’t sign you in anymore.", 400)
     /** Redeem `X-Lune-Pair-Error: pair_ticket_wrong_device` (403): another device used this code. */
@@ -108,7 +108,7 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
             profileAuthHeader: String? = null,
             pinRequiredHeader: Boolean = false,
             retryAfterHeader: String? = null,
-            gateErrorHeader: String? = null,
+            airlockErrorHeader: String? = null,
             pairErrorHeader: String? = null,
         ): LuneApiError {
             val env = runCatching { lenientJson.decodeFromString<ErrorEnvelope>(body) }.getOrNull()
@@ -134,9 +134,9 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
                     "expired_token", "access_denied" -> return ExpiredToken()
                 }
             }
-            // Gate statuses first (header, or the gate's `error` body field): they are never about the session.
-            if (Airlock.isPendingApproval(status, gateErrorHeader, body)) return GatePendingApproval()
-            if (Airlock.isDeviceRevoked(status, gateErrorHeader, body)) return GateDeviceRevoked()
+            // Airlock statuses first (header, or the Airlock's `error` body field): they are never about the session.
+            if (Airlock.isPendingApproval(status, airlockErrorHeader, body)) return AirlockPendingApproval()
+            if (Airlock.isDeviceRevoked(status, airlockErrorHeader, body)) return AirlockDeviceRevoked()
             when (pairErrorHeader?.trim()?.lowercase()) {
                 "pair_ticket_invalid" -> return PairTicketInvalid()
                 "pair_ticket_wrong_device" -> return PairTicketWrongDevice()

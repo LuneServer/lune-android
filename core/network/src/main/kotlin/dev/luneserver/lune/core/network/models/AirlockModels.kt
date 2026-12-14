@@ -3,16 +3,16 @@ package dev.luneserver.lune.core.network.models
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/** `POST {base}/_gate/pair` (JSON). */
+/** `POST {base}/_airlock/pair` (JSON). */
 @Serializable
-data class GatePairRequest(
+data class AirlockPairRequest(
     val code: String,
     @SerialName("device_name") val deviceName: String,
 )
 
-/** `201` from `POST /_gate/pair`. [pending] means an admin must approve the device first. */
+/** `201` from `POST /_airlock/pair`. [pending] means an admin must approve the device first. */
 @Serializable
-data class GatePairResponse(
+data class AirlockPairResponse(
     @SerialName("device_id") val deviceId: String,
     @SerialName("device_token") val deviceToken: String,
     val label: String = "",
@@ -33,7 +33,7 @@ data class PairRedeemRequest(
  * credential, not a user session: sign-out keeps it, forgetting the server removes it.
  */
 @Serializable
-data class GateDeviceCredential(
+data class AirlockDeviceCredential(
     val origin: String,
     val deviceId: String,
     val deviceToken: String,
@@ -44,8 +44,8 @@ data class GateDeviceCredential(
     val pairedAtEpochMs: Long = 0L,
 )
 
-/** Outcome of `DELETE /_gate/device` (Forget Server). */
-enum class GateRemoval {
+/** Outcome of `DELETE /_airlock/device` (Forget Server). */
+enum class AirlockRemoval {
     /** `204`: removed, its slot is free. */
     REMOVED,
     /** `404`: already removed (or the server's data was reset). Valid tokens are never rate limited here. */
@@ -57,14 +57,14 @@ enum class GateRemoval {
 }
 
 /** What `GET /api/v1/system/info` says about this device's admission. */
-enum class GateAdmission {
-    /** The request reached Lune (no gate, or an admitted device). */
+enum class AirlockAdmission {
+    /** The request reached Lune (no Airlock, or an admitted device). */
     ADMITTED,
-    /** `403` + `X-Lune-Gate-Error: pending_approval`: paired, waiting for the server admin. */
+    /** `403` + `X-Lune-Airlock-Error: pending_approval`: paired, waiting for the server admin. */
     PENDING,
-    /** `410` + `X-Lune-Gate-Error: device_revoked`: removed (admin, user disabled, self-forget, 400 idle days). */
+    /** `410` + `X-Lune-Airlock-Error: device_revoked`: removed (admin, user disabled, self-forget, 400 idle days). */
     REVOKED,
-    /** Stealth `404`: unknown token (never paired, or the server's gate data was reset). */
+    /** Stealth `404`: unknown token (never paired, or the server's Airlock data was reset). */
     REJECTED,
     /** Any other status (5xx, proxies): no conclusion. */
     UNKNOWN,

@@ -27,8 +27,8 @@ import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 import dev.luneserver.lune.tv.navigation.AppRouter
 import dev.luneserver.lune.tv.navigation.SignedInShell
 import dev.luneserver.lune.tv.onboarding.DevicePairingScreen
-import dev.luneserver.lune.tv.onboarding.GateApprovalScreen
-import dev.luneserver.lune.tv.onboarding.GatePairingScreen
+import dev.luneserver.lune.tv.onboarding.AirlockApprovalScreen
+import dev.luneserver.lune.tv.onboarding.AirlockPairingScreen
 import dev.luneserver.lune.tv.onboarding.PasswordLoginScreen
 import dev.luneserver.lune.tv.onboarding.ServerConnectScreen
 
@@ -89,20 +89,20 @@ private fun LuneTvRoot(container: AppContainer) {
                         initialUrl = state.lastServerUrl,
                     )
                 }
-                is AuthState.NeedsGatePairing -> {
-                    GatePairingScreen(
+                is AuthState.NeedsAirlockPairing -> {
+                    AirlockPairingScreen(
                         authSession = container.authSession,
                         serverUrl = state.serverUrl,
                         deviceRemoved = state.deviceRemoved,
-                        onChangeServer = { container.authSession.cancelGatePairing() },
+                        onChangeServer = { container.authSession.cancelAirlockPairing() },
                     )
                 }
-                is AuthState.AwaitingGateApproval -> {
-                    GateApprovalScreen(
+                is AuthState.AwaitingAirlockApproval -> {
+                    AirlockApprovalScreen(
                         authSession = container.authSession,
                         serverUrl = state.serverUrl,
                         deviceLabel = state.deviceLabel,
-                        onChangeServer = { container.authSession.cancelGatePairing() },
+                        onChangeServer = { container.authSession.cancelAirlockPairing() },
                     )
                 }
                 is AuthState.NeedsAuth -> {
