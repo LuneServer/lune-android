@@ -50,7 +50,9 @@ enum class GateAdmission {
     ADMITTED,
     /** `403 pending_approval`: paired, waiting for the server admin. */
     PENDING,
-    /** Stealth `404`: not admitted (never paired, revoked, expired, or user disabled). */
+    /** `401 {"error":"device_revoked"}`: removed (admin, user disabled, self-forget, 400 idle days). */
+    REVOKED,
+    /** Stealth `404`: unknown token (never paired, or the server's gate data was reset). */
     REJECTED,
     /** Any other status (5xx, proxies): no conclusion. */
     UNKNOWN,

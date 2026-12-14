@@ -34,10 +34,14 @@ sealed interface AuthState {
     ) : AuthState
 }
 
+private const val MAX_REDEEM_RATE_LIMIT_WAITS = 2
+
 class AuthSession(
     val client: LuneClient,
     /** The name this device pairs under at the gate (e.g. the TV's own "Living Room TV" name). */
     private val gateDeviceNameProvider: (() -> String)? = null,
+    /** Waits out a redeem `Retry-After`; replaceable in tests. */
+    private val delayFn: suspend (Long) -> Unit = { delay(it) },
 ) {
     private val _state = MutableStateFlow<AuthState>(AuthState.Loading)
     val state: StateFlow<AuthState> = _state.asStateFlow()
@@ -138,6 +142,9 @@ class AuthSession(
             _state.value = AuthState.Authenticated(client.baseUrl, info, me.user, me.session)
         } catch (_: LuneApiError.GatePendingApproval) {
             _state.value = AuthState.AwaitingGateApproval(client.baseUrl, client.gateDevice?.label.orEmpty())
+        } catch (_: LuneApiError.GateDeviceRevoked) {
+            // Must come before the generic 401 branch: the session is fine, the device is not.
+            _state.value = gatePairingState(client.baseUrl, hadToken = true)
         } catch (e: LuneApiError) {
             if (isGateStealth404(e)) {
                 // Keep the session: once re-paired it may still be valid.
@@ -185,6 +192,9 @@ class AuthSession(
         } catch (_: LuneApiError.GatePendingApproval) {
             client.saveServerUrl(url)
             _state.value = AuthState.AwaitingGateApproval(url, client.gateDevice?.label.orEmpty())
+        } catch (_: LuneApiError.GateDeviceRevoked) {
+            client.saveServerUrl(url)
+            _state.value = gatePairingState(url, hadToken = true)
         } catch (e: LuneApiError) {
             if (!isGateStealth404(e)) throw e
             client.saveServerUrl(url)
@@ -259,7 +269,8 @@ class AuthSession(
                     pendingChecks++
                     failures = 0
                 }
-                GateAdmission.REJECTED -> {
+                GateAdmission.REVOKED, GateAdmission.REJECTED -> {
+                    // Rejected by the admin (revoked) or unknown to the gate: pair again.
                     client.forgetGateDevice()
                     _state.value = AuthState.NeedsGatePairing(client.baseUrl, deviceRemoved = true)
                     return
@@ -278,7 +289,8 @@ class AuthSession(
         val url = client.baseUrl
         val code = client.gateDevice?.pendingSignInCode
         var notice: String? = null
-        if (code != null) {
+        var rateLimitWaits = 0
+        while (code != null) {
             try {
                 val token = client.redeemPairCode(code, gateDeviceName)
                 client.updateGateDevice { it.copy(pendingSignInCode = null) }
@@ -286,9 +298,23 @@ class AuthSession(
                 return
             } catch (e: LuneApiError.NetworkError) {
                 throw e // keep the code for another try
-            } catch (_: LuneApiError) {
+            } catch (_: LuneApiError.GateDeviceRevoked) {
+                // Removed between pairing and sign-in.
+                _state.value = gatePairingState(url, hadToken = true)
+                return
+            } catch (e: LuneApiError.RateLimited) {
+                if (rateLimitWaits < MAX_REDEEM_RATE_LIMIT_WAITS) {
+                    rateLimitWaits++
+                    delayFn((e.retryAfterSeconds ?: 5L).coerceIn(1L, 60L) * 1_000L)
+                    continue
+                }
+                throw e // keep the code: pressing Pair again resumes the sign-in
+            } catch (e: LuneApiError) {
+                // pair_ticket_invalid / wrong device / disabled account: keep the device token and
+                // fall back to the normal sign-in screens.
                 client.updateGateDevice { it.copy(pendingSignInCode = null) }
-                notice = "This TV is connected. Finish signing in below."
+                notice = redeemFallbackNotice(e)
+                break
             }
         }
         val resolvedInfo = info ?: client.systemInfo()
@@ -303,6 +329,14 @@ class AuthSession(
             }
         }
         _state.value = AuthState.NeedsAuth(url, resolvedInfo, notice)
+    }
+
+    private fun redeemFallbackNotice(e: LuneApiError): String = when {
+        e is LuneApiError.PairTicketWrongDevice ->
+            "That code was already used by another device. This TV is connected, so finish signing in below."
+        e.httpStatus == 403 && e.message.orEmpty().contains("disabled", ignoreCase = true) ->
+            "That Lune account is disabled. Sign in with a different account below."
+        else -> "This TV is connected. Finish signing in below."
     }
 
     /** Leaves the gate pairing / approval screens without forgetting anything. */
@@ -409,8 +443,9 @@ class AuthSession(
     }
 
     /**
-     * Removes this server from the device: signs out, then deletes its Airlock device token and the
-     * saved address. Re-adding it needs a new pairing code.
+     * Removes this server from the device: signs out first (while the device is still admitted),
+     * then removes the device at the gate (`DELETE /_gate/device`, freeing its slot) and deletes the
+     * token and the saved address. Re-adding it needs a new pairing code.
      */
     suspend fun forgetServer() {
         if (client.currentCredentials() != null) {
@@ -418,6 +453,7 @@ class AuthSession(
         } else {
             runCatching { willEndServerSession?.invoke() }
         }
+        client.removeGateDevice()
         client.forgetGateDevice()
         client.saveServerUrl("")
         _state.value = AuthState.NeedsServer("")

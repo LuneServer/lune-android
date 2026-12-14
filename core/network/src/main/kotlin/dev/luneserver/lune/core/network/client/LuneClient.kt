@@ -57,7 +57,7 @@ class LuneClient(
     var gateDevice: GateDeviceCredential? = null
         private set
 
-    /** Confirmed: the gate no longer knows this device (revoked, expired, user disabled). */
+    /** The gate removed this device (`401 device_revoked`, or a confirmed stealth 404). Token already cleared. */
     @Volatile
     var onGateDeviceRemoved: (suspend () -> Unit)? = null
 
@@ -65,6 +65,7 @@ class LuneClient(
     @Volatile
     var onGatePendingApproval: (suspend () -> Unit)? = null
 
+    private val gateLock = Any()
     private val gateProbeRunning = AtomicBoolean(false)
     @Volatile
     private var lastGateProbeAtMs = Long.MIN_VALUE / 2
@@ -139,6 +140,22 @@ class LuneClient(
         return gateDevice
     }
 
+    /**
+     * Forget Server, step 2 (after signing out while still admitted): `DELETE /_gate/device` frees
+     * the slot in the user's device limit, then the token is deleted locally. A network error or a
+     * `404` (already removed) still forgets locally. Returns whether the gate confirmed removal.
+     */
+    suspend fun removeGateDevice(): Boolean {
+        if (gateDevice == null) return false
+        val removed = try {
+            executeRaw("DELETE", Airlock.DEVICE_PATH, emptyList(), null, null, quietGate = true).status in 200..299
+        } catch (_: LuneApiError.NetworkError) {
+            false
+        }
+        forgetGateDevice()
+        return removed
+    }
+
     /** Removes this device's Airlock token for the current server (Forget Server, or confirmed removal). */
     suspend fun forgetGateDevice() {
         val origin = gateDevice?.origin ?: Airlock.originOf(baseUrl)
@@ -193,6 +210,7 @@ class LuneClient(
         val raw = executeRaw("GET", "/api/v1/system/info", emptyList(), null, null, quietGate = true)
         return when {
             raw.status in 200..299 -> GateAdmission.ADMITTED
+            Airlock.isDeviceRevoked(raw.status, raw.body) -> GateAdmission.REVOKED
             raw.status == 404 -> GateAdmission.REJECTED
             raw.status == 403 && LuneApiError.fromHttp(raw.status, raw.body) is LuneApiError.GatePendingApproval ->
                 GateAdmission.PENDING
@@ -200,7 +218,11 @@ class LuneClient(
         }
     }
 
-    /** One-code sign-in: exchanges the pairing code this device paired with for a Lune session. */
+    /**
+     * One-code sign-in: exchanges the pairing code this device paired with for a Lune session.
+     * Fails with [LuneApiError.PairTicketInvalid], [LuneApiError.PairTicketWrongDevice],
+     * [LuneApiError.RateLimited] or (disabled account) a `403` [LuneApiError.HttpError].
+     */
     suspend fun redeemPairCode(code: String, clientName: String?): TokenResponse {
         val token: TokenResponse = send(
             method = "POST",
@@ -212,10 +234,33 @@ class LuneClient(
         return token
     }
 
-    private fun onGateSignal(signal: GateSignal) {
-        // Both signals are confirmed against a core endpoint first: a stray plain-text 404 from an
-        // image or an expired stream pass must never sign the user out.
-        if (signal == GateSignal.SUSPECT_REMOVED || signal == GateSignal.PENDING_APPROVAL) scheduleGateProbe()
+    private fun onGateSignal(signal: GateSignal, device: GateDeviceCredential) {
+        when (signal) {
+            GateSignal.DEVICE_REVOKED -> onGateDeviceRevoked(device)
+            // Confirmed against a core endpoint first: a stray plain-text 404 from an image or an
+            // expired stream pass must never unpair the TV.
+            GateSignal.SUSPECT_REMOVED, GateSignal.PENDING_APPROVAL -> scheduleGateProbe()
+        }
+    }
+
+    /**
+     * Definitive removal. The token is dropped from memory at once (so no further request carries
+     * it) and only if it is still the current one, so a freshly re-paired token is never touched.
+     */
+    private fun onGateDeviceRevoked(device: GateDeviceCredential) {
+        val cleared = synchronized(gateLock) {
+            if (gateDevice?.deviceToken == device.deviceToken) {
+                gateDevice = null
+                true
+            } else {
+                false
+            }
+        }
+        if (!cleared) return
+        backgroundScope.launch {
+            if (gateDevice == null) tokenStore.clearGateDevice(device.origin)
+            onGateDeviceRemoved?.invoke()
+        }
     }
 
     private fun scheduleGateProbe() {
@@ -234,6 +279,8 @@ class LuneClient(
                 // Re-paired or forgotten meanwhile: this answer is about a token we no longer use.
                 if (gateDevice?.deviceToken != device.deviceToken) return@launch
                 when (admission) {
+                    // REVOKED was already handled by the interceptor (it acts even on quiet checks).
+                    GateAdmission.REVOKED -> Unit
                     GateAdmission.REJECTED -> {
                         forgetGateDevice()
                         onGateDeviceRemoved?.invoke()
@@ -802,7 +849,8 @@ class LuneClient(
         try {
             deferred.await()
         } catch (t: Throwable) {
-            if (t is LuneApiError && t.httpStatus == 401) {
+            // The gate's device_revoked 401 is about the device, not this session: keep the tokens.
+            if (t is LuneApiError && t.httpStatus == 401 && t !is LuneApiError.GateDeviceRevoked) {
                 setCredentials(null)
                 onSessionInvalidated?.invoke()
             }
@@ -817,7 +865,9 @@ class LuneClient(
     private suspend fun sendUnauthenticatedRefresh(refreshToken: String): TokenResponse {
         val bodyStr = json.encodeToString(RefreshRequest(refreshToken))
         val raw = executeRaw("POST", "/api/v1/auth/refresh", emptyList(), bodyStr, null)
-        if (raw.status !in 200..299) throw LuneApiError.fromHttp(raw.status, raw.body, totpRequiredHeader = raw.totpRequired)
+        if (raw.status !in 200..299) {
+            throw LuneApiError.fromHttp(raw.status, raw.body, totpRequiredHeader = raw.totpRequired, retryAfterHeader = raw.retryAfter)
+        }
         return runCatching { json.decodeFromString<TokenResponse>(raw.body) }
             .getOrElse { throw LuneApiError.DecodingError(it.message ?: "unknown") }
     }
@@ -870,12 +920,16 @@ class LuneClient(
         var raw = executeRaw(method, path, queryParams, bodyJson, bearer)
         // A PIN / owner-approval 401 is answered by the user, not by refreshing tokens.
         val isPinChallenge = raw.status == 401 && (raw.profileAuthError != null || raw.pinRequired)
-        if (authenticated && raw.status == 401 && !isPinChallenge && credentials != null) {
+        // Neither is an expired session, so neither may trigger a refresh.
+        val isGateRevoked = Airlock.isDeviceRevoked(raw.status, raw.body)
+        if (authenticated && raw.status == 401 && !isPinChallenge && !isGateRevoked && credentials != null) {
             val freshToken = validAccessToken(forceRefresh = true)
             raw = executeRaw(method, path, queryParams, bodyJson, freshToken)
         }
         if (raw.status !in 200..299) {
-            throw LuneApiError.fromHttp(raw.status, raw.body, isDeviceTokenPoll, raw.totpRequired, raw.profileAuthError, raw.pinRequired)
+            throw LuneApiError.fromHttp(
+                raw.status, raw.body, isDeviceTokenPoll, raw.totpRequired, raw.profileAuthError, raw.pinRequired, raw.retryAfter,
+            )
         }
         return raw.body
     }
@@ -886,6 +940,7 @@ class LuneClient(
         val totpRequired: Boolean,
         val profileAuthError: String? = null,
         val pinRequired: Boolean = false,
+        val retryAfter: String? = null,
     )
 
     private suspend fun executeRaw(
@@ -927,6 +982,7 @@ class LuneClient(
                     totpRequired = totpHeader,
                     profileAuthError = response.header("X-Lune-Profile-Auth-Error")?.trim()?.takeIf { it.isNotEmpty() },
                     pinRequired = response.header("X-Lune-PIN-Required")?.trim().equals("true", ignoreCase = true),
+                    retryAfter = response.header("Retry-After"),
                 )
             }
         } catch (e: IOException) {

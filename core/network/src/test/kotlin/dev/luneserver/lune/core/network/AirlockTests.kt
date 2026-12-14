@@ -11,7 +11,9 @@ import dev.luneserver.lune.core.network.gate.AirlockPollSchedule
 import dev.luneserver.lune.core.network.models.GateAdmission
 import dev.luneserver.lune.core.network.models.GateDeviceCredential
 import dev.luneserver.lune.core.network.models.StoredCredentials
+import dev.luneserver.lune.core.network.client.eventStream
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -19,6 +21,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -61,8 +64,10 @@ class AirlockTests {
 
     private fun newClient(url: String = baseUrl) = LuneClient(url, store, baseHttpClient = http, nowMs = { clockMs })
 
+    private val sessionSleeps = mutableListOf<Long>()
+
     private fun newSession(client: LuneClient = newClient()) =
-        AuthSession(client, gateDeviceNameProvider = { "Living Room TV" })
+        AuthSession(client, gateDeviceNameProvider = { "Living Room TV" }, delayFn = { sessionSleeps += it })
 
     private suspend fun pairedDevice(token: String = TOKEN, pendingCode: String? = null) =
         GateDeviceCredential(origin, "dev1", token, "Living Room TV", pendingSignInCode = pendingCode)
@@ -244,9 +249,7 @@ class AirlockTests {
         routes.on("/_gate/pair") {
             MockResponse().setResponseCode(201).setBody("""{"device_id":"dev1","device_token":"$TOKEN","pending":false}""")
         }
-        routes.on("/api/v1/auth/pair/redeem") {
-            MockResponse().setResponseCode(401).setBody("""{"status":401,"detail":"invalid username or password"}""")
-        }
+        routes.on("/api/v1/auth/pair/redeem") { problem(400, "pair_ticket_invalid") }
         routes.on("/api/v1/system/info") { MockResponse().setBody(SYSTEM_INFO_JSON) }
         val session = newSession()
         session.client.setBaseUrl(baseUrl)
@@ -311,7 +314,7 @@ class AirlockTests {
     // ── Removal vs network failure ──────────────────────────────────────────
 
     @Test
-    fun revokedDeviceGoesBackToPairingOnLaunch() = runBlocking {
+    fun unknownTokenAfterServerResetGoesBackToPairingOnLaunch() = runBlocking {
         pairedDevice()
         store.save(StoredCredentials(baseUrl, "s1", "access", "refresh", expiresAtEpochMs = Long.MAX_VALUE))
         routes.any { MockResponse().setResponseCode(404).setBody("404 page not found\n") }
@@ -393,12 +396,17 @@ class AirlockTests {
             MockResponse().setResponseCode(403).setHeader("Content-Type", "application/json")
                 .setBody("""{"error":"pending_approval","detail":"waiting for server admin approval"}"""),
             MockResponse().setResponseCode(404).setBody("404 page not found\n"),
+            revoked(),
             MockResponse().setResponseCode(502),
             MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST),
         )
         assertEquals(GateAdmission.ADMITTED, client.gateAdmission())
         assertEquals(GateAdmission.PENDING, client.gateAdmission())
         assertEquals(GateAdmission.REJECTED, client.gateAdmission())
+        // Re-pair the token the revocation just cleared, so the next checks still carry one.
+        pairedDevice()
+        client.loadGateDevice()
+        assertEquals(GateAdmission.REVOKED, client.gateAdmission())
         assertEquals(GateAdmission.UNKNOWN, client.gateAdmission())
         try {
             client.gateAdmission()
@@ -424,9 +432,236 @@ class AirlockTests {
         assertNull(store.load())
         assertEquals(TOKEN, store.loadGateDevice(origin)!!.deviceToken)
 
+        takeAll()
+        session.bootstrap() // still paired, signed out → NeedsAuth
+        store.save(StoredCredentials(baseUrl, "s2", "access", "refresh", expiresAtEpochMs = Long.MAX_VALUE))
+        session.client.loadStoredCredentials()
+        routes.on("/_gate/device") { MockResponse().setResponseCode(204) }
+        takeAll()
+
         session.forgetServer()
+
         assertNull(store.loadGateDevice(origin))
+        assertNull(store.load())
         assertEquals(AuthState.NeedsServer(""), session.state.value)
+        // Sign out first while still admitted, then remove the device at the gate with its token.
+        val reqs = takeAll()
+        assertEquals(listOf("POST /api/v1/auth/logout", "DELETE /_gate/device"), reqs.map { "${it.method} ${it.path}" })
+        reqs.forEach { assertEquals(TOKEN, it.getHeader(Airlock.TOKEN_HEADER)) }
+    }
+
+    @Test
+    fun forgetServerStillForgetsLocallyWhenGateAlreadyDroppedDevice() = runBlocking {
+        pairedDevice()
+        routes.on("/_gate/device") { MockResponse().setResponseCode(404).setBody("404 page not found\n") }
+        val session = newSession()
+        session.client.loadStoredCredentials()
+
+        session.forgetServer()
+
+        assertNull(store.loadGateDevice(origin))
+        assertEquals(listOf("DELETE /_gate/device"), takeAll().map { "${it.method} ${it.path}" })
+    }
+
+    // ── device_revoked (401 from the gate) ──────────────────────────────────
+
+    @Test
+    fun deviceRevokedIsRemovalNotSessionExpiry() = runBlocking {
+        pairedDevice()
+        store.save(StoredCredentials(baseUrl, "s1", "access", "refresh", expiresAtEpochMs = Long.MAX_VALUE))
+        routes.any { revoked() }
+        val client = newClient()
+        client.loadStoredCredentials()
+        val removed = CompletableDeferred<Unit>()
+        var sessionInvalidated = false
+        client.onGateDeviceRemoved = { removed.complete(Unit) }
+        client.onSessionInvalidated = { sessionInvalidated = true }
+
+        try {
+            client.me()
+            fail("expected GateDeviceRevoked")
+        } catch (_: LuneApiError.GateDeviceRevoked) {
+        }
+        withTimeout(5_000) { removed.await() }
+
+        assertEquals("no refresh on a gate 401", listOf("/api/v1/auth/me"), takeAll().map { it.path })
+        assertNull(client.gateDevice)
+        assertNull(store.loadGateDevice(origin))
+        assertNotNull("the Lune session is kept", store.load())
+        assertTrue(!sessionInvalidated)
+    }
+
+    @Test
+    fun deviceRevokedDuringRefreshKeepsSession() = runBlocking {
+        pairedDevice()
+        store.save(StoredCredentials(baseUrl, "s1", "old", "refresh1", expiresAtEpochMs = 0L))
+        routes.any { revoked() }
+        val client = newClient()
+        client.loadStoredCredentials()
+        var sessionInvalidated = false
+        client.onSessionInvalidated = { sessionInvalidated = true }
+
+        try {
+            client.me()
+            fail("expected GateDeviceRevoked")
+        } catch (_: LuneApiError.GateDeviceRevoked) {
+        }
+
+        assertEquals(listOf("/api/v1/auth/refresh"), takeAll().map { it.path })
+        assertNotNull(client.currentCredentials())
+        assertTrue(!sessionInvalidated)
+    }
+
+    @Test
+    fun revokedDeviceGoesBackToPairingOnLaunch() = runBlocking {
+        pairedDevice()
+        store.save(StoredCredentials(baseUrl, "s1", "access", "refresh", expiresAtEpochMs = Long.MAX_VALUE))
+        routes.any { revoked() }
+        val session = newSession()
+
+        session.bootstrap()
+
+        assertEquals(AuthState.NeedsGatePairing(baseUrl, deviceRemoved = true), session.state.value)
+        assertNull(store.loadGateDevice(origin))
+        assertNotNull(store.load())
+    }
+
+    @Test
+    fun revokedWhileSignedInReturnsToPairing() = runBlocking {
+        pairedDevice()
+        store.save(StoredCredentials(baseUrl, "s1", "access", "refresh", expiresAtEpochMs = Long.MAX_VALUE))
+        routes.on("/api/v1/system/info") { MockResponse().setBody(SYSTEM_INFO_JSON) }
+        routes.on("/api/v1/auth/me") { MockResponse().setBody(ME_JSON) }
+        val session = newSession()
+        session.bootstrap()
+        assertTrue(session.state.value is AuthState.Authenticated)
+        var leftSession = false
+        session.willEndServerSession = { leftSession = true }
+
+        // The admin removes the TV; the next artwork load is the first to find out.
+        routes.any { revoked() }
+        routes.on("/api/v1/system/info") { revoked() }
+        session.client.httpClient.newCall(Request.Builder().url("$baseUrl/api/v1/items/x/image").build()).execute().close()
+
+        waitUntil { session.state.value is AuthState.NeedsGatePairing }
+        assertEquals(AuthState.NeedsGatePairing(baseUrl, deviceRemoved = true), session.state.value)
+        assertTrue(leftSession)
+    }
+
+    @Test
+    fun eventStreamStopsOnDeviceRevokedWithoutRefreshing() = runBlocking {
+        pairedDevice()
+        store.save(StoredCredentials(baseUrl, "s1", "access", "refresh", expiresAtEpochMs = Long.MAX_VALUE))
+        routes.any { revoked() }
+        val client = newClient()
+        client.loadStoredCredentials()
+
+        val events = withTimeout(5_000) { client.eventStream().toList() }
+
+        assertTrue(events.isEmpty())
+        assertEquals(listOf("/api/v1/events"), takeAll().map { it.path })
+    }
+
+    @Test
+    fun adminRejectingPendingDeviceReturnsToPairing() = runBlocking {
+        pairedDevice(pendingCode = "ABCDEFGH")
+        routes.on("/api/v1/system/info") { revoked() }
+        val session = newSession()
+        session.client.loadStoredCredentials()
+
+        session.awaitGateApproval(sleep = {})
+
+        assertEquals(AuthState.NeedsGatePairing(baseUrl, deviceRemoved = true), session.state.value)
+        assertNull(store.loadGateDevice(origin))
+    }
+
+    // ── Redeem errors, device limit, labels ─────────────────────────────────
+
+    @Test
+    fun redeemWrongDeviceFallsBackWithNotice() = runBlocking {
+        routes.on("/_gate/pair") { paired(pending = false) }
+        routes.on("/api/v1/auth/pair/redeem") { problem(403, "pair_ticket_wrong_device") }
+        routes.on("/api/v1/system/info") { MockResponse().setBody(SYSTEM_INFO_JSON) }
+        val session = newSession()
+        session.client.setBaseUrl(baseUrl)
+
+        session.pairWithCode("ABCDEFGH")
+
+        val state = session.state.value as AuthState.NeedsAuth
+        assertTrue(state.notice!!.contains("another device"))
+        assertEquals(TOKEN, store.loadGateDevice(origin)!!.deviceToken)
+    }
+
+    @Test
+    fun redeemHonoursRetryAfter() = runBlocking {
+        routes.on("/_gate/pair") { paired(pending = false) }
+        routes.sequence(
+            "/api/v1/auth/pair/redeem",
+            MockResponse().setResponseCode(429).setHeader("Retry-After", "7").setBody("""{"status":429,"detail":"too many attempts"}"""),
+            MockResponse().setBody(tokenJson("access1", "refresh1")),
+        )
+        routes.on("/api/v1/system/info") { MockResponse().setBody(SYSTEM_INFO_JSON) }
+        routes.on("/api/v1/auth/me") { MockResponse().setBody(ME_JSON) }
+        val session = newSession()
+        session.client.setBaseUrl(baseUrl)
+
+        session.pairWithCode("ABCDEFGH")
+
+        assertEquals(listOf(7_000L), sessionSleeps)
+        assertTrue(session.state.value is AuthState.Authenticated)
+    }
+
+    @Test
+    fun deviceLimitKeepsCodeUsableForRetry() = runBlocking {
+        routes.sequence(
+            "/_gate/pair",
+            MockResponse().setResponseCode(403).setHeader("Content-Type", "application/json")
+                .setBody("""{"error":"maximum admitted devices reached"}"""),
+            paired(pending = true),
+        )
+        val session = newSession()
+        session.client.setBaseUrl(baseUrl)
+
+        try {
+            session.pairWithCode("ABCD-EFGH")
+            fail("expected GateDeviceLimit")
+        } catch (e: LuneApiError.GateDeviceLimit) {
+            assertTrue(e.message!!.contains("same code"))
+        }
+        assertNull(store.loadGateDevice(origin))
+
+        session.pairWithCode("ABCD-EFGH") // a slot was freed on the phone
+        assertTrue(session.state.value is AuthState.AwaitingGateApproval)
+    }
+
+    @Test
+    fun labelFromThePhoneWinsOverDeviceName() = runBlocking {
+        routes.on("/_gate/pair") {
+            MockResponse().setResponseCode(201)
+                .setBody("""{"device_id":"dev1","device_token":"$TOKEN","label":"Grandma's TV","pending":true}""")
+        }
+        val session = newSession()
+        session.client.setBaseUrl(baseUrl)
+
+        session.pairWithCode("ABCDEFGH")
+
+        assertEquals(AuthState.AwaitingGateApproval(baseUrl, "Grandma's TV"), session.state.value)
+        assertEquals("Grandma's TV", store.loadGateDevice(origin)!!.label)
+        val sent = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("Living Room TV", sent["device_name"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun gateTokenGoesToDeviceEndpointButNotPairEndpoint() = runBlocking {
+        pairedDevice()
+        routes.any { MockResponse().setResponseCode(204) }
+        val client = newClient()
+        client.loadStoredCredentials()
+        client.httpClient.newCall(Request.Builder().url("$baseUrl/_gate/device").delete().build()).execute().close()
+        client.httpClient.newCall(Request.Builder().url("$baseUrl/_gate/pair").post("{}".toRequestBody()).build()).execute().close()
+        val reqs = takeAll()
+        assertEquals(TOKEN, reqs[0].getHeader(Airlock.TOKEN_HEADER))
+        assertNull(reqs[1].getHeader(Airlock.TOKEN_HEADER))
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────
@@ -470,6 +705,16 @@ class AirlockTests {
             return fallback?.invoke() ?: MockResponse().setResponseCode(404).setBody("404 page not found\n")
         }
     }
+
+    private fun revoked() = MockResponse().setResponseCode(401).setHeader("Content-Type", "application/json")
+        .setBody("""{"error":"device_revoked","detail":"this device was removed from the server; pair it again"}""")
+
+    private fun problem(status: Int, detail: String) = MockResponse().setResponseCode(status)
+        .setHeader("Content-Type", "application/problem+json")
+        .setBody("""{"status":$status,"title":"Error","detail":"$detail"}""")
+
+    private fun paired(pending: Boolean) = MockResponse().setResponseCode(201)
+        .setBody("""{"device_id":"dev1","device_token":"$TOKEN","label":"Living Room TV","pending":$pending}""")
 
     private companion object {
         const val TOKEN = "gate-device-token"

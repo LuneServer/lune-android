@@ -55,20 +55,34 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
     class NetworkError(cause: Throwable) : LuneApiError(cause.message ?: "Network error")
 
     // ── Lune Airlock (lune-gate) ─────────────────────────────────────────────
-    /** `POST /_gate/pair` → 404: wrong, expired, already used, or locked out after too many tries. */
+    /**
+     * `POST /_gate/pair` → 404: wrong, expired (10 min), already used, or this network is locked out
+     * for 10 minutes after 10 wrong codes. The gate makes these indistinguishable on purpose.
+     */
     class GateCodeRejected : LuneApiError(
-        "That code didn’t work. Codes only last a few minutes and work once, so get a new one on your phone.",
+        "That code didn’t work. Check it, or get a new one on your phone: codes last 10 minutes and work once. After several wrong tries, wait 10 minutes.",
         404,
     )
-    /** `POST /_gate/pair` → 403: the account already has its maximum number of devices. */
+    /** `POST /_gate/pair` → 403: device limit. The code is not used up, so it can be retried. */
     class GateDeviceLimit : LuneApiError(
-        "This account has reached its device limit. Remove an old device in Lune on your phone, then try again.",
+        "This account has reached its device limit. Remove an old device in Lune on your phone, then try this same code again.",
         403,
     )
     /** `POST /_gate/pair` → 503: the gate could not save the new device. */
     class GateUnavailable : LuneApiError("The server couldn’t add this TV right now. Try again in a moment.", 503)
     /** `403 {"error":"pending_approval"}`: paired, waiting for the server admin. */
     class GatePendingApproval : LuneApiError("Waiting for the server owner to approve this TV.", 403)
+    /** The gate's `401 {"error":"device_revoked"}`. Not a session expiry: never refresh on it. */
+    class GateDeviceRevoked : LuneApiError("This TV was removed from the server. Pair it again with a new code.", 401)
+    /** Redeem `400 pair_ticket_invalid`: unknown, expired or already used. */
+    class PairTicketInvalid : LuneApiError("That pairing code can’t sign you in anymore.", 400)
+    /** Redeem `403 pair_ticket_wrong_device`: another device used this code at the gate. */
+    class PairTicketWrongDevice : LuneApiError("That pairing code was used by another device.", 403)
+    /** `429`: honour [retryAfterSeconds] before trying again. */
+    class RateLimited(val retryAfterSeconds: Long?) : LuneApiError(
+        if (retryAfterSeconds != null) "Too many attempts. Try again in $retryAfterSeconds seconds." else "Too many attempts. Try again shortly.",
+        429,
+    )
     class DecodingError(detail: String) : LuneApiError("Failed to parse server response: $detail")
 
     companion object {
@@ -90,6 +104,7 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
             totpRequiredHeader: Boolean = false,
             profileAuthHeader: String? = null,
             pinRequiredHeader: Boolean = false,
+            retryAfterHeader: String? = null,
         ): LuneApiError {
             val env = runCatching { lenientJson.decodeFromString<ErrorEnvelope>(body) }.getOrNull()
             val code = env?.code ?: env?.error
@@ -117,6 +132,12 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
             if (status == 403 && code.equals("pending_approval", ignoreCase = true)) {
                 return GatePendingApproval()
             }
+            if (status == 401 && code.equals("device_revoked", ignoreCase = true)) {
+                return GateDeviceRevoked()
+            }
+            if (status == 400 && msg == "pair_ticket_invalid") return PairTicketInvalid()
+            if (status == 403 && msg == "pair_ticket_wrong_device") return PairTicketWrongDevice()
+            if (status == 429) return RateLimited(retryAfterHeader?.trim()?.toLongOrNull()?.coerceAtLeast(0))
             if (status == 401) {
                 ProfileAuthChallenge.fromHeader(profileAuthHeader)?.let { return ProfileAuth(it, msg) }
                 if (pinRequiredHeader) return PinRequired(msg)
