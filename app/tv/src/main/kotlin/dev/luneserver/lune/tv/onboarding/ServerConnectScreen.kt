@@ -93,7 +93,7 @@ fun ServerConnectScreen(
                 style = LuneFont.sectionTitle,
             )
             Text(
-                text = "Enter your server address on the LAN, HTTPS domain, or Tailscale (e.g. http://192.168.1.10:5863).",
+                text = "Enter your server address on the LAN, HTTPS domain, or Tailscale (e.g. http://192.168.1.10:5863). Away from home? Enter your server’s web address and you’ll get a pairing code step next.",
                 color = colors.inkSecondary,
                 style = LuneFont.body,
             )

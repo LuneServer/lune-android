@@ -27,6 +27,8 @@ import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 import dev.luneserver.lune.tv.navigation.AppRouter
 import dev.luneserver.lune.tv.navigation.SignedInShell
 import dev.luneserver.lune.tv.onboarding.DevicePairingScreen
+import dev.luneserver.lune.tv.onboarding.GateApprovalScreen
+import dev.luneserver.lune.tv.onboarding.GatePairingScreen
 import dev.luneserver.lune.tv.onboarding.PasswordLoginScreen
 import dev.luneserver.lune.tv.onboarding.ServerConnectScreen
 
@@ -59,7 +61,7 @@ private fun LuneTvRoot(container: AppContainer) {
 
     // Signed out or disconnected: the Watch Next row must not keep the last account's titles.
     LaunchedEffect(authState::class) {
-        if (authState is AuthState.NeedsServer || authState is AuthState.NeedsAuth) container.watchNext.clear()
+        if (authState !is AuthState.Authenticated && authState !is AuthState.Loading) container.watchNext.clear()
     }
 
     // Refresh stale screens whenever returning to foreground (matching lune-apple scenePhase).
@@ -87,6 +89,22 @@ private fun LuneTvRoot(container: AppContainer) {
                         initialUrl = state.lastServerUrl,
                     )
                 }
+                is AuthState.NeedsGatePairing -> {
+                    GatePairingScreen(
+                        authSession = container.authSession,
+                        serverUrl = state.serverUrl,
+                        deviceRemoved = state.deviceRemoved,
+                        onChangeServer = { container.authSession.cancelGatePairing() },
+                    )
+                }
+                is AuthState.AwaitingGateApproval -> {
+                    GateApprovalScreen(
+                        authSession = container.authSession,
+                        serverUrl = state.serverUrl,
+                        deviceLabel = state.deviceLabel,
+                        onChangeServer = { container.authSession.cancelGatePairing() },
+                    )
+                }
                 is AuthState.NeedsAuth -> {
                     var usePassword by remember(state.serverUrl) { mutableStateOf(false) }
                     if (usePassword) {
@@ -100,6 +118,7 @@ private fun LuneTvRoot(container: AppContainer) {
                             authSession = container.authSession,
                             serverUrl = state.serverUrl,
                             systemInfo = state.systemInfo,
+                            notice = state.notice,
                             onSwitchToPassword = { usePassword = true },
                             onSwitchServer = { container.authSession.switchServer() },
                         )

@@ -48,6 +48,7 @@ fun DevicePairingScreen(
     authSession: AuthSession,
     serverUrl: String,
     systemInfo: SystemInfo,
+    notice: String? = null,
     onSwitchToPassword: () -> Unit,
     onSwitchServer: () -> Unit,
 ) {
@@ -120,6 +121,9 @@ fun DevicePairingScreen(
                     color = colors.ink,
                     style = LuneFont.sectionTitle,
                 )
+                if (notice != null) {
+                    Text(text = notice, color = colors.telemetry, fontSize = 13.sp)
+                }
                 Text(
                     text = "Scan the QR code or visit $pairingOrigin/pair and enter this code:",
                     color = colors.inkSecondary,
