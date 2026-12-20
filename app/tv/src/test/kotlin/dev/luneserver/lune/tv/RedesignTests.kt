@@ -1,10 +1,15 @@
 package dev.luneserver.lune.tv
 
+import dev.luneserver.lune.core.network.models.HomeUpNextItem
 import dev.luneserver.lune.core.network.models.MediaItemSummaryDTO
+import dev.luneserver.lune.core.network.models.ProgressDTO
 import dev.luneserver.lune.core.network.models.SeriesSummaryDTO
+import dev.luneserver.lune.core.ui.ambient.LuneAmbient
 import dev.luneserver.lune.core.ui.format.LuneFormat
 import dev.luneserver.lune.core.ui.tokens.LuneDetailTitle
+import dev.luneserver.lune.tv.watchnext.WatchNextSync
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RedesignTests {
@@ -61,5 +66,65 @@ class RedesignTests {
         assertEquals(46f, LuneDetailTitle.fontSizeSp(LuneDetailTitle.LengthBand.SHORT), 0.01f)
         assertEquals(36f, LuneDetailTitle.fontSizeSp(LuneDetailTitle.LengthBand.MEDIUM), 0.01f)
         assertEquals(28f, LuneDetailTitle.fontSizeSp(LuneDetailTitle.LengthBand.LONG), 0.01f)
+    }
+
+    @Test
+    fun ambientDarkLumaCapPreventsMilkyWash() {
+        // Pure white image should be dimmed down to <= DARK_LUMA_CAP before canvas veil.
+        val brightPixels = IntArray(64 * 36) { 0xFFFFFFFF.toInt() }
+        assertEquals(1.0f, LuneAmbient.compute95thPercentileLuma(brightPixels), 0.01f)
+        assertEquals(LuneAmbient.DARK_LUMA_CAP, LuneAmbient.lumaDimScale(1.0f), 0.001f)
+
+        LuneAmbient.applyAmbientBake(
+            pixels = brightPixels,
+            width = 64,
+            height = 36,
+            isDark = true,
+            canvasArgb = 0xFF09090B.toInt(),
+            blurRadius = 4,
+        )
+        // After dark luma cap + 38–80% obsidian veil, the entire wash stays dark enough for white copy.
+        val bakedP95 = LuneAmbient.compute95thPercentileLuma(brightPixels)
+        assertTrue("Expected baked dark luma <= 0.22, got $bakedP95", bakedP95 <= LuneAmbient.DARK_LUMA_CAP)
+
+        // Typical dark cinema artwork sits below the cap and is not dimmed.
+        assertEquals(1.0f, LuneAmbient.lumaDimScale(0.14f), 0.001f)
+    }
+
+    @Test
+    fun watchNextContextLineSentenceCaseAndBadges() {
+        val movie = MediaItemSummaryDTO(
+            id = "m1",
+            libraryId = "lib",
+            kind = "movie",
+            title = "Dune",
+            durationMs = 155 * 60_000L,
+            videoWidth = 3840,
+            videoHeight = 2160,
+            videoHdr = "dolby_vision",
+        )
+        val entry = HomeUpNextItem(
+            item = movie,
+            progress = ProgressDTO(positionMs = 55 * 60_000L, durationMs = 155 * 60_000L),
+            lastPlayedAt = "2026-01-01T00:00:00Z",
+            isNextUp = false,
+        )
+        assertEquals("Continue watching · 1h 40m left · 4K · DV", WatchNextSync.contextLine(entry))
+
+        val hdEp = MediaItemSummaryDTO(
+            id = "e1",
+            libraryId = "lib",
+            kind = "episode",
+            title = "Pilot",
+            seriesTitle = "Andor",
+            seasonNumber = 1,
+            episodeNumber = 1,
+            durationMs = 45 * 60_000L,
+            videoWidth = 1920,
+            videoHeight = 1080,
+        )
+        val nextUp = HomeUpNextItem(item = hdEp, progress = null, lastPlayedAt = "", isNextUp = true)
+        // 1080p is intentionally excluded (4K and HDR only)
+        assertEquals("Next up · S01E01 · 45m", WatchNextSync.contextLine(nextUp))
     }
 }

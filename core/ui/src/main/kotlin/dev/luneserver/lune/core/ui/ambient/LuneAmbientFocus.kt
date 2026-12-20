@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.ImageBitmap
 
 /**
  * Coordinates which artwork currently tints "The Screen-Lit Room" behind the signed-in shell
@@ -20,6 +21,10 @@ class LuneAmbientFocus {
 
     var upcomingPath: String? by mutableStateOf(null)
         private set
+
+    /** The latest baked full-screen ambient bitmap, reused by [LuneAmbientWashSlice]. */
+    var currentBitmap: ImageBitmap? by mutableStateOf(null)
+        internal set
 
     private var activeOwner: String? = null
 

@@ -52,9 +52,9 @@ internal fun SettingsGroup(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!title.isNullOrBlank()) {
             Text(
-                text = title.uppercase(),
+                text = title,
                 color = colors.inkSecondary,
-                style = LuneFont.pill,
+                style = LuneFont.meta,
                 modifier = Modifier.padding(start = 4.dp),
             )
         }
@@ -135,7 +135,7 @@ internal fun FormActionRow(
     val colors = LuneThemeTokens.colors
     var focused by remember { mutableStateOf(false) }
     val focusedBg = if (colors.isDark) colors.accent else colors.inkStrong
-    val focusedFg = if (colors.isDark) colors.onAccent else colors.surface
+    val focusedFg = if (colors.isDark) colors.onAccent else colors.onInkStrong
     val primary = if (focused) focusedFg else (titleColor ?: colors.ink)
     val secondary = if (focused) focusedFg.copy(alpha = 0.72f) else colors.inkSecondary
     val tertiary = if (focused) focusedFg.copy(alpha = 0.6f) else colors.inkMuted

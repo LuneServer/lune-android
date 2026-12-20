@@ -39,7 +39,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.LocalFlorist
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
@@ -50,7 +50,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.LocalFlorist
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
@@ -114,8 +114,12 @@ import dev.luneserver.lune.core.network.models.TogetherCode
 import dev.luneserver.lune.core.network.models.TogetherInvite
 import dev.luneserver.lune.core.network.models.TogetherPlaybackState
 import dev.luneserver.lune.core.network.models.TogetherRoomResponse
+import dev.luneserver.lune.core.ui.ambient.LocalLuneAmbientFocus
+import dev.luneserver.lune.core.ui.ambient.LuneAmbientFocus
+import dev.luneserver.lune.core.ui.ambient.LuneAmbientWash
 import dev.luneserver.lune.core.ui.brand.LuneLockup
 import dev.luneserver.lune.core.ui.components.LocalActiveRatingSources
+import dev.luneserver.lune.core.ui.tokens.LuneFont
 import dev.luneserver.lune.core.ui.tokens.LuneRadius
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 import dev.luneserver.lune.tv.AppContainer
@@ -339,12 +343,22 @@ fun SignedInShell(
         }
     }
 
-    CompositionLocalProvider(LocalActiveRatingSources provides authSession.activeRatingSources) {
+    val ambientFocus = remember { LuneAmbientFocus() }
+
+    CompositionLocalProvider(
+        LocalActiveRatingSources provides authSession.activeRatingSources,
+        LocalLuneAmbientFocus provides ambientFocus,
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.canvas),
     ) {
+        // The Screen-Lit Room: one blurred, saturated wash behind the entire signed-in shell.
+        LuneAmbientWash(
+            focus = ambientFocus,
+            modifier = Modifier.fillMaxSize(),
+        )
         val currentDestination = backStack.lastOrNull()
         val contentScale by animateFloatAsState(
             targetValue = if (sidebarOpen) 0.985f else 1f,
@@ -536,15 +550,15 @@ fun SignedInShell(
             val drawerFill = if (colors.isDark) {
                 Brush.verticalGradient(
                     listOf(
-                        Color(0xFF1C1C22).copy(alpha = 0.86f),
-                        Color(0xFF111115).copy(alpha = 0.92f),
+                        Color(0xFF1C1C22).copy(alpha = 0.78f),
+                        Color(0xFF111115).copy(alpha = 0.86f),
                     )
                 )
             } else {
                 Brush.verticalGradient(
                     listOf(
-                        Color(0xFFFFFFFF).copy(alpha = 0.90f),
-                        Color(0xFFF2F2F7).copy(alpha = 0.94f),
+                        Color(0xFFFFFFFF).copy(alpha = 0.84f),
+                        Color(0xFFF2F2F7).copy(alpha = 0.90f),
                     )
                 )
             }
@@ -807,7 +821,7 @@ private const val LIVE_EVENT_REFRESH_INTERVAL_MS = 2_000L
 private fun libraryIcon(kind: String, filled: Boolean): ImageVector = when (kind.lowercase()) {
     "movies" -> if (filled) Icons.Filled.LocalMovies else Icons.Outlined.LocalMovies
     "shows" -> if (filled) Icons.Filled.LiveTv else Icons.Outlined.LiveTv
-    "anime" -> if (filled) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
+    "anime" -> if (filled) Icons.Filled.LocalFlorist else Icons.Outlined.LocalFlorist
     "music" -> if (filled) Icons.Filled.MusicNote else Icons.Outlined.MusicNote
     else -> if (filled) Icons.Filled.Folder else Icons.Outlined.Folder
 }
@@ -835,11 +849,9 @@ private fun SidebarHairlineDivider(modifier: Modifier = Modifier) {
 private fun SidebarSectionHeader(title: String) {
     val colors = LuneThemeTokens.colors
     Text(
-        text = title.uppercase(),
+        text = title,
         color = colors.inkMuted,
-        fontSize = 10.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 1.2.sp,
+        style = LuneFont.meta,
         modifier = Modifier.padding(start = 14.dp, top = 14.dp, bottom = 4.dp),
     )
 }
