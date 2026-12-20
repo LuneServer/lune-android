@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -605,6 +606,8 @@ private fun HomeHeroBanner(
         Modifier
     }
 
+    val heroWidth = LocalConfiguration.current.screenWidthDp.dp
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -620,6 +623,7 @@ private fun HomeHeroBanner(
                 LuneArtworkImage(
                     pathOrUrl = url,
                     contentDescription = title,
+                    targetWidth = heroWidth,
                     showWatermarkFallback = false,
                     modifier = Modifier.fillMaxSize(),
                 )

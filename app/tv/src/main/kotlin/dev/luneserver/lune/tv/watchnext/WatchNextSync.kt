@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.tvprovider.media.tv.TvContractCompat
 import androidx.tvprovider.media.tv.WatchNextProgram
+import dev.luneserver.lune.core.network.artwork.ArtworkSizing
 import dev.luneserver.lune.core.network.client.LuneClient
 import dev.luneserver.lune.core.network.models.ContinueWatchingItemDTO
 import dev.luneserver.lune.core.network.models.HomeUpNextItem
@@ -150,15 +151,19 @@ class WatchNextSync(context: Context, private val client: LuneClient) {
         return builder.build()
     }
 
-    /** Downloads (once) the 16:9 artwork for [entry] and returns its provider URI. */
+    /** Downloads (once) the sized 16:9 artwork for [entry] and returns its provider URI. */
     private fun cacheArtwork(entry: HomeUpNextItem): Uri? {
         val path = entry.item.backdropUrl?.takeIf { it.isNotBlank() } ?: entry.item.posterUrl?.takeIf { it.isNotBlank() }
             ?: return null
-        val name = sha256(path).take(32) + ".jpg"
+        val bucket = ArtworkSizing.bucketForDisplayWidth(
+            widthDp = ArtworkSizing.WATCH_NEXT_WIDTH_DP,
+            density = appContext.resources.displayMetrics.density,
+        )
+        val name = artworkCacheFilename(path, bucket)
         val dir = artworkDir(appContext).apply { mkdirs() }
         val file = File(dir, name)
         if (!file.isFile || file.length() == 0L) {
-            val url = client.resolveUrl(path) ?: return null
+            val url = client.resolveArtworkUrl(path, bucket) ?: return null
             val builder = Request.Builder().url(url)
             if (client.isSameOrigin(url)) {
                 val token = runCatching { kotlinx.coroutines.runBlocking { client.validAccessToken() } }.getOrNull()
@@ -211,6 +216,10 @@ class WatchNextSync(context: Context, private val client: LuneClient) {
         const val MAX_ITEMS = 12
 
         fun artworkDir(context: Context): File = File(context.cacheDir, "watchnext")
+
+        /** Cache filename incorporating the width bucket so resizing invalidates stale files. */
+        fun artworkCacheFilename(path: String, widthBucket: Int): String =
+            sha256(ArtworkSizing.withWidth(path, widthBucket)).take(32) + ".jpg"
 
         fun deepLink(action: String, itemId: String): Uri =
             Uri.Builder().scheme("lune").authority(action).appendQueryParameter("id", itemId).build()

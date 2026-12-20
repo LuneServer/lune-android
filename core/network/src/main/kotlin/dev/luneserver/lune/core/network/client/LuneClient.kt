@@ -1,9 +1,10 @@
 package dev.luneserver.lune.core.network.client
 
-import dev.luneserver.lune.core.network.auth.TokenStore
 import dev.luneserver.lune.core.network.airlock.Airlock
 import dev.luneserver.lune.core.network.airlock.AirlockInterceptor
 import dev.luneserver.lune.core.network.airlock.AirlockSignal
+import dev.luneserver.lune.core.network.artwork.ArtworkSizing
+import dev.luneserver.lune.core.network.auth.TokenStore
 import dev.luneserver.lune.core.network.models.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -325,6 +326,16 @@ class LuneClient(
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed
         val normalizedPath = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
         return baseUrl + normalizedPath
+    }
+
+    /**
+     * Resolves [pathOrUrl] against [baseUrl] and appends `?w=<bucket>` when the resolved URL is
+     * on this server's origin and targets a resizable Lune artwork endpoint.
+     */
+    fun resolveArtworkUrl(pathOrUrl: String?, widthBucket: Int): String? {
+        val resolved = resolveUrl(pathOrUrl) ?: return null
+        if (!isSameOrigin(resolved)) return resolved
+        return ArtworkSizing.withWidth(resolved, widthBucket)
     }
 
     /** Plain `http` to a public (non-private, non-loopback) host: warn before sending a password. */

@@ -30,6 +30,7 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.size.Scale
 import coil3.toBitmap
+import dev.luneserver.lune.core.network.artwork.ArtworkSizing
 import dev.luneserver.lune.core.ui.components.LocalLuneArtworkContext
 import dev.luneserver.lune.core.ui.components.LuneArtworkContext
 import dev.luneserver.lune.core.ui.tokens.LocalReduceMotion
@@ -211,7 +212,8 @@ private suspend fun renderAmbientBitmap(
     isDark: Boolean,
     canvasArgb: Int,
 ): ImageBitmap? {
-    val resolvedUrl = artworkContext?.resolveUrl?.invoke(pathOrUrl) ?: pathOrUrl
+    val resolvedUrl = artworkContext?.resolveArtworkUrl?.invoke(pathOrUrl, ArtworkSizing.AMBIENT_BUCKET)
+        ?: ArtworkSizing.withWidth(pathOrUrl, ArtworkSizing.AMBIENT_BUCKET)
     if (resolvedUrl.isBlank()) return null
     val key = AmbientCacheKey(resolvedUrl, isDark)
     cache.get(key)?.let { return it }
@@ -219,6 +221,7 @@ private suspend fun renderAmbientBitmap(
     val loader = artworkContext?.imageLoader ?: return null
     val request = ImageRequest.Builder(context)
         .data(resolvedUrl)
+        .diskCacheKey(resolvedUrl)
         .size(LuneAmbient.DECODE_LONG_EDGE, LuneAmbient.DECODE_LONG_EDGE)
         .scale(Scale.FIT)
         .allowHardware(false)

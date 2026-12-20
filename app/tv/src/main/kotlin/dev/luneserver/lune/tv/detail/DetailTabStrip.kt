@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.luneserver.lune.core.network.client.LuneClient
@@ -94,6 +95,7 @@ internal fun DetailHeroBackdrop(
 ) {
     val colors = LuneThemeTokens.colors
     val reduceMotion = LocalReduceMotion.current
+    val heroWidth = LocalConfiguration.current.screenWidthDp.dp
 
     val footFadeModifier = if (colors.isDark) {
         Modifier
@@ -125,6 +127,7 @@ internal fun DetailHeroBackdrop(
             LuneArtworkImage(
                 pathOrUrl = url,
                 contentDescription = contentDescription,
+                targetWidth = heroWidth,
                 showWatermarkFallback = false,
                 modifier = Modifier.fillMaxSize(),
             )

@@ -205,6 +205,7 @@ private fun PlayerInfoTabContent(detail: MediaItemDetailDTO) {
         LuneArtworkImage(
             pathOrUrl = detail.posterUrl ?: detail.backdropUrl,
             contentDescription = detail.title,
+            targetWidth = 92.dp,
             modifier = Modifier
                 .width(92.dp)
                 .height(138.dp)
@@ -296,6 +297,7 @@ private fun PlayerChaptersTabContent(
                         LuneArtworkImage(
                             pathOrUrl = ch.thumbnailUrl,
                             contentDescription = chapterTitle,
+                            targetWidth = 196.dp,
                             contentScale = ContentScale.Crop,
                             alignment = Alignment.Center,
                             modifier = Modifier.fillMaxSize(),

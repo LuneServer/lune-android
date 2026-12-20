@@ -116,6 +116,7 @@ internal fun EpisodeCard(
                 LuneArtworkImage(
                     pathOrUrl = item.backdropUrl ?: fallbackBackdropUrl ?: item.posterUrl,
                     contentDescription = titleLine,
+                    targetWidth = width,
                     modifier = Modifier
                         .fillMaxSize()
                         .alpha(if (isWatched && !isFocused) 0.58f else 1f),
