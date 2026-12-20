@@ -7,6 +7,9 @@ import dev.luneserver.lune.core.network.airlock.AirlockSignal
 import dev.luneserver.lune.core.network.models.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import dev.luneserver.lune.core.network.playback.AutoQuality
+import dev.luneserver.lune.core.network.playback.NetworkProbe
+import dev.luneserver.lune.core.network.playback.NetworkProbeCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -597,6 +600,84 @@ class LuneClient(
 
     suspend fun negotiatePlayback(itemId: String, capabilities: ClientCapabilities): PlaybackPlan =
         send("POST", "/api/v1/items/${encodeSegment(itemId)}/playback", body = capabilities, authenticated = true)
+
+    /**
+     * Probes `GET /api/v1/playback/probe` to determine whether this client is LAN or remote, and
+     * measures throughput (bits/s) for remote sessions (`LuneServer/lune` PR #123).
+     *
+     * Uses [httpClient] so Airlock headers apply automatically. Never throws: returns `null` when
+     * the server predates the probe or the request fails/times out, falling back to server limits.
+     */
+    suspend fun playbackProbe(timeoutMs: Long = AutoQuality.PROBE_TIMEOUT_MS): NetworkProbe? {
+        val origin = baseUrl ?: return null
+        NetworkProbeCache.get(origin)?.let { return it }
+
+        val url = resolveUrl("/api/v1/playback/probe") ?: return null
+        val token = runCatching { validAccessToken() }.getOrNull() ?: return null
+        val probeClient = httpClient.newBuilder()
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+
+        val request = Request.Builder()
+            .url(url)
+            .get()
+            .header("Authorization", "Bearer $token")
+            .header("Cache-Control", "no-store")
+            .header("Accept-Encoding", "identity")
+            .build()
+
+        return withContext(Dispatchers.IO) {
+            val startedNs = System.nanoTime()
+            runCatching {
+                probeClient.newCall(request).execute().use { res ->
+                    if (!res.isSuccessful) return@use null
+                    val network = res.header("X-Lune-Network")?.trim()?.lowercase()
+                    if (network == "lan") {
+                        val lan = NetworkProbe(remote = false)
+                        NetworkProbeCache.put(origin, lan)
+                        return@use lan
+                    }
+                    if (network != "remote") return@use null
+
+                    var firstNs = 0L
+                    var bytesAfterFirst = 0L
+                    var totalBytes = 0L
+                    val buf = ByteArray(16 * 1024)
+                    val stream = res.body?.byteStream()
+                    if (stream != null) {
+                        runCatching {
+                            while (true) {
+                                val read = stream.read(buf)
+                                if (read <= 0) break
+                                val nowNs = System.nanoTime()
+                                totalBytes += read
+                                if (firstNs == 0L) {
+                                    firstNs = nowNs
+                                } else {
+                                    bytesAfterFirst += read
+                                }
+                                if ((nowNs - startedNs) / 1_000_000L >= timeoutMs) break
+                            }
+                        }
+                    }
+                    val endNs = System.nanoTime()
+                    val bodyMs = if (firstNs > 0L) (endNs - firstNs) / 1_000_000.0 else 0.0
+                    val totalMs = (endNs - startedNs) / 1_000_000.0
+                    val bps: Double? = when {
+                        bodyMs >= 100.0 && bytesAfterFirst >= 64L * 1024L ->
+                            (bytesAfterFirst * 8.0) / (bodyMs / 1000.0)
+                        totalBytes >= 64L * 1024L && totalMs > 0.0 ->
+                            (totalBytes * 8.0) / (totalMs / 1000.0)
+                        else -> null
+                    }
+                    val remoteProbe = NetworkProbe(remote = true, throughputBps = bps)
+                    NetworkProbeCache.put(origin, remoteProbe)
+                    remoteProbe
+                }
+            }.getOrNull()
+        }
+    }
 
     suspend fun getProgress(itemId: String): ProgressDTO =
         send("GET", "/api/v1/items/${encodeSegment(itemId)}/progress", authenticated = true)

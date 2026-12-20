@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import dev.luneserver.lune.core.network.models.ExternalRatingsDTO
 import dev.luneserver.lune.core.network.models.RatingBadgeItem
 import dev.luneserver.lune.core.network.models.RatingSource
+import dev.luneserver.lune.core.ui.tokens.LuneRatingColors
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 
 /**
@@ -43,35 +44,34 @@ fun ratingBadges(
 ): List<RatingBadgeItem> =
     RatingBadgeItem.build(LocalActiveRatingSources.current, rating, ratingVotes, externalRatings, isEpisode)
 
-private val Obsidian = Color(0xFF09090B)
-private val ImdbYellow = Color(0xFFF5C518)
-private val TmdbNavy = Color(0xFF0D253F)
-private val TmdbGradient = Brush.horizontalGradient(listOf(Color(0xFF90CEA1), Color(0xFF01B4E4)))
-private val RtRotten = Color(0xFF6CC24A)
-private val RtFresh = Color(0xFFFA320A)
+private val TmdbGradient = Brush.horizontalGradient(
+    listOf(LuneRatingColors.tmdbFrom, LuneRatingColors.tmdbTo),
+)
 
 /**
- * One rating badge: the source's logo chip (yellow IMDb, TMDB gradient, RT dot, Metacritic score box)
- * followed by the score. [compact] fits a poster overlay badge; pass [scoreColor] over artwork.
+ * One rating badge: the source's brand logo chip (IMDb yellow, TMDB teal gradient, RT dot,
+ * Metacritic score box) followed by the score. [compact] fits a poster overlay badge; set
+ * [onArtwork] (or pass [scoreColor]) over scrimmed artwork so scores stay bright in Light mode.
  */
 @Composable
 fun LuneRatingBadge(
     item: RatingBadgeItem,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    onArtwork: Boolean = false,
     scoreColor: Color? = null,
     labelColor: Color? = null,
 ) {
     val colors = LuneThemeTokens.colors
-    val chipStyle = TextStyle(fontSize = if (compact) 6.sp else 7.5.sp, fontWeight = FontWeight.Black)
-    val scoreStyle = TextStyle(fontSize = if (compact) 7.5.sp else 11.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
-    val labelStyle = TextStyle(fontSize = if (compact) 6.5.sp else 8.5.sp, fontWeight = FontWeight.Medium)
-    val chipH = if (compact) 2.dp else 3.dp
+    val chipStyle = TextStyle(fontSize = if (compact) 6.5.sp else 7.5.sp, fontWeight = FontWeight.Black)
+    val scoreStyle = TextStyle(fontSize = if (compact) 8.sp else 11.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+    val labelStyle = TextStyle(fontSize = if (compact) 7.sp else 8.5.sp, fontWeight = FontWeight.Medium)
+    val chipH = if (compact) 2.5.dp else 3.5.dp
     val chipV = if (compact) 0.5.dp else 1.dp
-    val chipShape = RoundedCornerShape(if (compact) 2.dp else 2.5.dp)
-    val spacing = if (compact) 2.5.dp else 3.5.dp
-    val score = scoreColor ?: colors.inkStrong
-    val label = labelColor ?: colors.inkSecondary
+    val chipShape = RoundedCornerShape(if (compact) 2.dp else 3.dp)
+    val spacing = if (compact) 2.5.dp else 4.dp
+    val score = scoreColor ?: if (onArtwork) colors.onMedia else colors.inkStrong
+    val label = labelColor ?: if (onArtwork) colors.onMedia.copy(alpha = 0.78f) else colors.inkSecondary
 
     Row(
         modifier = modifier.semantics { contentDescription = item.plainText },
@@ -83,8 +83,11 @@ fun LuneRatingBadge(
                 Text(
                     "IMDb",
                     style = chipStyle,
-                    color = Obsidian,
-                    modifier = Modifier.clip(chipShape).background(ImdbYellow).padding(horizontal = chipH, vertical = chipV),
+                    color = LuneRatingColors.imdbFg,
+                    modifier = Modifier
+                        .clip(chipShape)
+                        .background(LuneRatingColors.imdbBg)
+                        .padding(horizontal = chipH, vertical = chipV),
                 )
                 Text(item.scoreText, style = scoreStyle, color = score)
             }
@@ -92,33 +95,49 @@ fun LuneRatingBadge(
                 Text(
                     "TMDB",
                     style = chipStyle,
-                    color = TmdbNavy,
-                    modifier = Modifier.clip(chipShape).background(TmdbGradient).padding(horizontal = chipH, vertical = chipV),
+                    color = LuneRatingColors.tmdbFg,
+                    modifier = Modifier
+                        .clip(chipShape)
+                        .background(TmdbGradient)
+                        .padding(horizontal = chipH, vertical = chipV),
                 )
                 Text(item.scoreText, style = scoreStyle, color = score)
             }
             RatingSource.RT_CRITIC -> {
-                Box(Modifier.size(if (compact) 4.dp else 5.dp).clip(CircleShape).background(if (item.rtFresh) RtFresh else RtRotten))
+                Box(
+                    Modifier
+                        .size(if (compact) 4.dp else 5.dp)
+                        .clip(CircleShape)
+                        .background(if (item.rtFresh) LuneRatingColors.rtFresh else LuneRatingColors.rtRotten),
+                )
                 Text("RT", style = labelStyle, color = label)
                 Text(item.scoreText, style = scoreStyle, color = score)
             }
             RatingSource.RT_AUDIENCE -> {
-                Box(Modifier.size(if (compact) 4.dp else 5.dp).clip(CircleShape).background(if (item.rtFresh) colors.warning else colors.inkMuted))
+                val dotColor = if (item.rtFresh) {
+                    if (onArtwork) colors.onMediaWarning else colors.warning
+                } else {
+                    colors.inkMuted
+                }
+                Box(Modifier.size(if (compact) 4.dp else 5.dp).clip(CircleShape).background(dotColor))
                 Text(if (compact) "Aud" else "Audience", style = labelStyle, color = label)
                 Text(item.scoreText, style = scoreStyle, color = score)
             }
             RatingSource.METACRITIC -> {
                 val value = item.scoreText.toIntOrNull() ?: 0
                 val bg = when {
-                    value >= 61 -> Color(0xFF66CC33)
-                    value >= 40 -> Color(0xFFFFCC33)
-                    else -> Color(0xFFFF0000)
+                    value >= 61 -> LuneRatingColors.mcHigh
+                    value >= 40 -> LuneRatingColors.mcMid
+                    else -> LuneRatingColors.mcLow
                 }
                 Text(
                     item.scoreText,
-                    style = scoreStyle.copy(fontWeight = FontWeight.Bold, fontSize = if (compact) 6.sp else 7.5.sp),
-                    color = if (value >= 40) Obsidian else Color.White,
-                    modifier = Modifier.clip(chipShape).background(bg).padding(horizontal = chipH, vertical = chipV),
+                    style = scoreStyle.copy(fontWeight = FontWeight.Bold, fontSize = if (compact) 6.5.sp else 7.5.sp),
+                    color = if (value >= 40) LuneRatingColors.imdbFg else Color.White,
+                    modifier = Modifier
+                        .clip(chipShape)
+                        .background(bg)
+                        .padding(horizontal = chipH, vertical = chipV),
                 )
                 Text("MC", style = labelStyle, color = label)
             }
@@ -126,15 +145,19 @@ fun LuneRatingBadge(
     }
 }
 
-/** A row of rating badges for hero banners and detail pages (nothing when empty). */
+/** A row of rating badges for hero banners, preview bands, and detail pages (nothing when empty). */
 @Composable
-fun LuneRatingBadgesRow(items: List<RatingBadgeItem>, modifier: Modifier = Modifier) {
+fun LuneRatingBadgesRow(
+    items: List<RatingBadgeItem>,
+    modifier: Modifier = Modifier,
+    onArtwork: Boolean = false,
+) {
     if (items.isEmpty()) return
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items.forEach { LuneRatingBadge(it) }
+        items.forEach { LuneRatingBadge(it, onArtwork = onArtwork) }
     }
 }

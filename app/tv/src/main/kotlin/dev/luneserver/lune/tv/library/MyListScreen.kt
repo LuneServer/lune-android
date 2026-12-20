@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,8 +39,11 @@ import dev.luneserver.lune.tv.common.AlertAction
 import dev.luneserver.lune.tv.common.LuneAlert
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import dev.luneserver.lune.core.network.models.MediaItemSummaryDTO
+import dev.luneserver.lune.core.ui.ambient.LocalLuneAmbientFocus
+import dev.luneserver.lune.core.ui.ambient.LuneAmbient
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
 import dev.luneserver.lune.core.ui.components.LunePosterCard
 import dev.luneserver.lune.core.ui.tokens.LuneFont
@@ -54,6 +58,7 @@ fun MyListScreen(
     router: AppRouter,
 ) {
     val colors = LuneThemeTokens.colors
+    val ambientFocus = LocalLuneAmbientFocus.current
     val scope = rememberCoroutineScope()
     val epoch by router.libraryRefreshEpoch.collectAsState()
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Watchlist, 1 = Favorites
@@ -61,8 +66,19 @@ fun MyListScreen(
     var favoriteItems by remember { mutableStateOf<List<MediaItemSummaryDTO>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var pendingRemove by remember { mutableStateOf<MediaItemSummaryDTO?>(null) }
+    var focusedArtwork by remember { mutableStateOf<String?>(null) }
     val enabledBadges: Set<PosterBadge> = remember(authSession.currentUser?.preferences?.posterBadges) {
         authSession.currentUser?.preferences?.posterBadges?.toSet() ?: emptySet()
+    }
+
+    LaunchedEffect(focusedArtwork) {
+        val target = focusedArtwork ?: return@LaunchedEffect
+        ambientFocus?.prepareArtwork(target)
+        delay(LuneAmbient.FOCUS_REST_MS)
+        ambientFocus?.setArtwork("my_list", target)
+    }
+    DisposableEffect(Unit) {
+        onDispose { ambientFocus?.clear("my_list") }
     }
 
     // Both lists load together so each tab can show its count (matching tvOS).
@@ -99,7 +115,6 @@ fun MyListScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.canvas)
             .padding(top = 24.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
@@ -148,7 +163,7 @@ fun MyListScreen(
                     start = LuneSpacing.screenHorizontal,
                     end = LuneSpacing.screenHorizontal,
                     top = 6.dp,
-                    bottom = 48.dp,
+                    bottom = LuneSpacing.bottomSafePadding,
                 ),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -161,6 +176,9 @@ fun MyListScreen(
                         posterUrl = item.posterUrl,
                         enabledBadges = enabledBadges,
                         badgeData = PosterBadgeData.of(item),
+                        onFocusChange = { focused ->
+                            if (focused) focusedArtwork = item.backdropUrl ?: item.posterUrl
+                        },
                         onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
                         onLongClick = { pendingRemove = item },
                     )
@@ -176,7 +194,7 @@ fun MyListScreen(
             message = null,
             actions = listOf(
                 AlertAction(
-                    label = if (watchlist) "Remove from Watchlist" else "Remove from Favorites",
+                    label = if (watchlist) "Remove from watchlist" else "Remove from favorites",
                     destructive = true,
                     onClick = {
                         pendingRemove = null

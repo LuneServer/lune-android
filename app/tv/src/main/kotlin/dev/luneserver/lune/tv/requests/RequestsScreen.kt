@@ -78,7 +78,10 @@ import dev.luneserver.lune.core.ui.brand.LuneHorizonMark
 import dev.luneserver.lune.core.ui.components.LuneArtworkImage
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
 import dev.luneserver.lune.core.ui.components.LuneHeroScrim
+import dev.luneserver.lune.core.ui.components.LuneMetaLine
 import dev.luneserver.lune.core.ui.components.LunePillBadge
+import dev.luneserver.lune.core.ui.components.LuneStatusDot
+import dev.luneserver.lune.core.ui.components.LuneStatusTone
 import dev.luneserver.lune.core.ui.components.LunePosterCard
 import dev.luneserver.lune.core.ui.components.LunePrimaryButton
 import dev.luneserver.lune.core.ui.components.LuneRatingBadgesRow
@@ -498,37 +501,35 @@ private fun RequestDiscoverSheet(
                     modifier = Modifier.widthIn(max = 430.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Text(
-                        RequestsFormat.typeEyebrow(item),
-                        color = colors.inkSecondary,
-                        style = LuneFont.cardSubtitle,
-                        letterSpacing = 1.6.sp,
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             item.title,
-                            color = colors.ink,
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onMedia,
+                            style = LuneFont.heroTitle,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (RequestsFormat.showsOriginalTitle(item)) {
-                            Text(item.originalTitle.orEmpty(), color = colors.inkSecondary, fontSize = 12.sp, maxLines = 1)
+                            Text(item.originalTitle.orEmpty(), color = colors.onMedia.copy(alpha = 0.72f), fontSize = 12.sp, maxLines = 1)
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        item.year?.takeIf { it > 0 }?.let {
-                            Text(it.toString(), color = colors.inkSecondary, style = LuneFont.cardSubtitle)
-                        }
-                        LuneRatingBadgesRow(ratingBadges(item.rating, item.ratingVotes, item.externalRatings, false))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LuneMetaLine(
+                            parts = listOf(
+                                RequestsFormat.typeBadge(item).text,
+                                item.year?.takeIf { it > 0 }?.toString(),
+                            ),
+                            onArtwork = true,
+                        )
+                        LuneRatingBadgesRow(ratingBadges(item.rating, item.ratingVotes, item.externalRatings, false), onArtwork = true)
                         if (item.inLibrary) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = colors.healthy, modifier = Modifier.size(13.dp))
-                                Text("In Library", color = colors.healthy, style = LuneFont.cardSubtitle)
-                            }
+                            LuneStatusDot(label = "In library", tone = LuneStatusTone.HEALTHY, onArtwork = true)
                         } else if (!currentStatus.isNullOrEmpty()) {
-                            LunePillBadge(text = currentStatus!!.replaceFirstChar { it.uppercase() }, telemetry = true)
+                            LuneStatusDot(
+                                label = currentStatus!!.replaceFirstChar { it.uppercase() },
+                                tone = requestStatusTone(currentStatus!!),
+                                onArtwork = true,
+                            )
                         }
                     }
                     item.overview?.trim()?.takeIf { it.isNotEmpty() }?.let { ScrollingOverviewText(it) }
@@ -536,14 +537,16 @@ private fun RequestDiscoverSheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         when {
                             item.inLibrary && libraryDestination != null -> LunePrimaryButton(
-                                text = "Open in Library",
+                                text = "Open in library",
                                 icon = Icons.Filled.PlayArrow,
+                                onArtwork = true,
                                 onClick = { onOpenInLibrary(libraryDestination) },
                                 modifier = Modifier.focusRequester(primaryFocus),
                             )
                             currentStatus == null -> LunePrimaryButton(
-                                text = if (isSubmitting) "Requesting…" else "Request Title",
+                                text = if (isSubmitting) "Requesting…" else "Request title",
                                 icon = Icons.Filled.Add,
+                                onArtwork = true,
                                 enabled = !isSubmitting,
                                 onClick = {
                                     scope.launch {
@@ -566,8 +569,9 @@ private fun RequestDiscoverSheet(
                                 modifier = Modifier.focusRequester(primaryFocus),
                             )
                             currentStatus == "pending" && currentRequestId != null -> LuneGlassButton(
-                                text = if (isSubmitting) "Cancelling…" else "Cancel Request",
+                                text = if (isSubmitting) "Cancelling…" else "Cancel request",
                                 icon = Icons.Filled.Cancel,
+                                onArtwork = true,
                                 enabled = !isSubmitting,
                                 onClick = {
                                     val id = currentRequestId ?: return@LuneGlassButton
@@ -598,7 +602,7 @@ private fun RequestDiscoverSheet(
                         } else {
                             Modifier.focusRequester(primaryFocus)
                         }
-                        LuneGlassButton(text = "Close", onClick = onDismiss, modifier = closeModifier)
+                        LuneGlassButton(text = "Close", onArtwork = true, onClick = onDismiss, modifier = closeModifier)
                     }
                 }
             }
@@ -647,12 +651,14 @@ private fun ExistingRequestSheet(
                     modifier = Modifier.widthIn(max = 410.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    LunePillBadge(text = request.status.uppercase(), telemetry = true)
+                    LuneStatusDot(
+                        label = request.status.replaceFirstChar { it.uppercase() },
+                        tone = requestStatusTone(request.status),
+                    )
                     Text(
                         request.title,
-                        color = colors.ink,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        color = colors.inkStrong,
+                        style = LuneFont.heroTitle,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -673,7 +679,7 @@ private fun ExistingRequestSheet(
                     ) {
                         if (canDelete) {
                             LuneGlassButton(
-                                text = if (isDeleting) "Removing…" else "Remove Request",
+                                text = if (isDeleting) "Removing…" else "Remove request",
                                 icon = Icons.Filled.Delete,
                                 enabled = !isDeleting,
                                 onClick = {
@@ -875,5 +881,14 @@ private fun ScrollingOverviewText(text: String) {
     ) {
         Text(text, color = colors.inkSecondary, style = LuneFont.body, modifier = Modifier.padding(4.dp))
     }
+}
+
+/** Maps a media request status to a [LuneStatusTone] (Live Blue strictly for active downloads). */
+private fun requestStatusTone(status: String): LuneStatusTone = when (status.lowercase()) {
+    "downloading", "processing" -> LuneStatusTone.LIVE
+    "available" -> LuneStatusTone.HEALTHY
+    "declined", "failed" -> LuneStatusTone.DANGER
+    "pending" -> LuneStatusTone.WARNING
+    else -> LuneStatusTone.IDLE
 }
 

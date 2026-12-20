@@ -312,7 +312,7 @@ fun WatchTogetherPeopleScreen(client: LuneClient, onDone: () -> Unit) {
             Icon(Icons.Filled.Group, contentDescription = null, tint = colors.ink, modifier = Modifier.size(40.dp))
             Text("People & Groups", color = colors.inkStrong, style = LuneFont.sectionTitle)
             Text(
-                "Save favourites by username and group people together for one-tap room invites.",
+                "Save favorites by username and group people together for one-tap room invites.",
                 color = colors.inkSecondary,
                 style = LuneFont.body,
                 textAlign = TextAlign.Center,
@@ -331,12 +331,12 @@ fun WatchTogetherPeopleScreen(client: LuneClient, onDone: () -> Unit) {
             if (loaded != null) {
                 item {
                     SettingsGroup(
-                        title = "Add Favourite",
-                        footer = "Enter someone’s exact username on this server to star them as a favourite.",
+                        title = "Add Favorite",
+                        footer = "Enter someone’s exact username on this server to star them as a favorite.",
                     ) {
                         TvInputField(label = "Exact username", value = username, onValueChange = { username = it })
                         FormActionRow(
-                            title = if (adding) "Adding…" else "Add Favourite",
+                            title = if (adding) "Adding…" else "Add Favorite",
                             icon = Icons.Filled.PersonAdd,
                             enabled = username.isNotBlank() && !adding,
                             onClick = {
@@ -366,7 +366,7 @@ fun WatchTogetherPeopleScreen(client: LuneClient, onDone: () -> Unit) {
                 item {
                     SettingsGroup(
                         title = "People",
-                        footer = if (loaded.people.isNotEmpty()) "Select a person to add or remove them from your favourites." else null,
+                        footer = if (loaded.people.isNotEmpty()) "Select a person to add or remove them from your favorites." else null,
                     ) {
                         if (loaded.people.isEmpty()) {
                             Text("People you watch with and profiles in your household appear here.", color = colors.inkSecondary, fontSize = 13.sp)
@@ -381,7 +381,7 @@ fun WatchTogetherPeopleScreen(client: LuneClient, onDone: () -> Unit) {
                                             client.setTogetherFavourite(person.userId, !person.favourite)
                                             data = loaded.copy(people = loaded.people.map { if (it.userId == person.userId) it.copy(favourite = !it.favourite) else it })
                                         } catch (e: Exception) {
-                                            error = WatchTogetherCoordinator.message(e, "Couldn’t update that favourite.")
+                                            error = WatchTogetherCoordinator.message(e, "Couldn’t update that favorite.")
                                         }
                                     }
                                 },
@@ -399,7 +399,7 @@ fun WatchTogetherPeopleScreen(client: LuneClient, onDone: () -> Unit) {
                         )
                         if (loaded.groups.isEmpty()) {
                             Text(
-                                if (loaded.people.isEmpty()) "Add a favourite first, then group people for quick invites." else "No saved groups yet.",
+                                if (loaded.people.isEmpty()) "Add a favorite first, then group people for quick invites." else "No saved groups yet.",
                                 color = colors.inkSecondary,
                                 fontSize = 13.sp,
                             )

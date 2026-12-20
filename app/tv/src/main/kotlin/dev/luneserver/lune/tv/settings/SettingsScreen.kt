@@ -271,7 +271,7 @@ fun SettingsScreen(
                         SettingsGroup(title = "Display") {
                             FormActionRow(
                                 title = "Appearance",
-                                subtitle = "Playback always stays cinema-dark.",
+                                subtitle = "Playback always stays dark.",
                                 trailingText = appearance.displayName,
                                 onClick = {
                                     val all = LuneAppearance.entries
@@ -279,7 +279,7 @@ fun SettingsScreen(
                                 },
                             )
                             FormActionRow(
-                                title = "Combine Continue Watching & Next Up",
+                                title = "Combine Continue watching & Next up",
                                 subtitle = "Merge both into a single Home shelf sorted by last played.",
                                 trailingText = if (prefs.combineNextUp) "On" else "Off",
                                 onClick = { updatePrefs { it.copy(combineNextUp = !it.combineNextUp) } },
@@ -289,7 +289,7 @@ fun SettingsScreen(
 
                     item(key = "poster_badges_group") {
                         SettingsGroup(
-                            title = "Poster Badges",
+                            title = "Poster badges",
                             footer = "Badges are off by default so artwork stays clean. Turn on any metadata you want shown on poster corners.",
                         ) {
                             PosterBadge.entries.forEach { badge ->
@@ -315,7 +315,7 @@ fun SettingsScreen(
                             footer = "Show Notifications in the sidebar for Watch Together invites, request updates, and alerts.",
                         ) {
                             FormActionRow(
-                                title = "Show Notifications",
+                                title = "Show notifications",
                                 trailingText = if (prefs.isNotificationsEnabled) "On" else "Off",
                                 onClick = { updatePrefs { it.copy(notificationsEnabled = !it.isNotificationsEnabled) } },
                             )
@@ -325,10 +325,10 @@ fun SettingsScreen(
 
                 SettingsCategory.PLAYBACK -> {
                     item(key = "playback_group") {
-                        SettingsGroup(title = "Playback & Languages") {
+                        SettingsGroup(title = "Playback & languages") {
                             FormActionRow(
-                                title = "Anime Audio & Subtitles",
-                                subtitle = "Applied to Anime libraries only.",
+                                title = "Anime audio & subtitles",
+                                subtitle = "Only for anime libraries. Movies, TV and everything else follow your audio and subtitle languages.",
                                 trailingText = prefs.animeAudio.displayName,
                                 onClick = {
                                     val next = if (prefs.animeAudio == AnimeAudioMode.SUBBED) AnimeAudioMode.DUBBED else AnimeAudioMode.SUBBED
@@ -336,32 +336,33 @@ fun SettingsScreen(
                                 },
                             )
                             FormActionRow(
-                                title = "Audio Language",
-                                subtitle = "Default track for non-anime libraries.",
+                                title = "Audio language",
+                                subtitle = "Plays this language when a file has it, otherwise the file's default track.",
                                 trailingText = audioLanguageLabel(prefs.audioLanguage),
                                 showChevron = true,
                                 onClick = { activePicker = SettingsPicker.AUDIO_LANGUAGE },
                             )
                             FormActionRow(
-                                title = "Subtitle Language",
+                                title = "Subtitle language",
+                                subtitle = "Your language: subtitles in it turn on whenever the audio is in another language.",
                                 trailingText = subtitleLanguageLabel(prefs.subtitleLanguage),
                                 showChevron = true,
                                 onClick = { activePicker = SettingsPicker.SUBTITLE_LANGUAGE },
                             )
                             FormActionRow(
-                                title = "Always Show Subtitles",
+                                title = "Always show subtitles",
                                 subtitle = "When off, subtitles still appear for foreign-language audio.",
                                 trailingText = if (prefs.subtitlesEnabled) "On" else "Off",
                                 onClick = { updatePrefs { it.copy(subtitlesEnabled = !it.subtitlesEnabled) } },
                             )
                             FormActionRow(
-                                title = "Autoplay Next Episode",
+                                title = "Autoplay next episode",
                                 subtitle = "Shows Up Next when closing credits begin.",
                                 trailingText = if (prefs.autoplayNext) "On" else "Off",
                                 onClick = { updatePrefs { it.copy(autoplayNext = !it.autoplayNext) } },
                             )
                             FormActionRow(
-                                title = "Show Chapter Markers",
+                                title = "Show chapter markers",
                                 subtitle = "Display chapter ticks on the player scrubber.",
                                 trailingText = if (prefs.showChapterMarkers) "On" else "Off",
                                 onClick = { updatePrefs { it.copy(showChapterMarkers = !it.showChapterMarkers) } },
@@ -370,24 +371,24 @@ fun SettingsScreen(
                     }
 
                     item(key = "skip_group") {
-                        SettingsGroup(title = "Skip Intros & Credits") {
+                        SettingsGroup(title = "Skip intros & credits") {
                             val modes = AutoSkipMode.entries
                             FormActionRow(
-                                title = "Skip Intro",
+                                title = "Skip intro",
                                 trailingText = prefs.autoSkipIntro.displayName,
                                 onClick = {
                                     updatePrefs { it.copy(autoSkipIntro = modes[(modes.indexOf(it.autoSkipIntro) + 1) % modes.size]) }
                                 },
                             )
                             FormActionRow(
-                                title = "Skip Recap",
+                                title = "Skip recap",
                                 trailingText = prefs.autoSkipRecap.displayName,
                                 onClick = {
                                     updatePrefs { it.copy(autoSkipRecap = modes[(modes.indexOf(it.autoSkipRecap) + 1) % modes.size]) }
                                 },
                             )
                             FormActionRow(
-                                title = "Skip Credits",
+                                title = "Skip credits",
                                 subtitle = "Episodes only; movie credits are never auto-skipped.",
                                 trailingText = prefs.autoSkipCredits.displayName,
                                 onClick = {
@@ -401,7 +402,7 @@ fun SettingsScreen(
                 SettingsCategory.SUBTITLES -> {
                     item(key = "sub_style_group") {
                         SettingsGroup(
-                            title = "Subtitle Style",
+                            title = "Subtitle style",
                             footer = "Synced with your Lune account across TV and web.",
                         ) {
                             // Live dark preview sample
@@ -459,14 +460,14 @@ fun SettingsScreen(
                                 },
                             )
                             FormActionRow(
-                                title = "Background Box",
+                                title = "Background box",
                                 trailingText = if (subStyle.background) "On" else "Off",
                                 onClick = {
                                     updatePrefs { it.copy(subtitleStyle = subStyle.copy(background = !subStyle.background)) }
                                 },
                             )
                             FormActionRow(
-                                title = "Glyph Outline",
+                                title = "Glyph outline",
                                 trailingText = if (subStyle.outline) "On" else "Off",
                                 onClick = {
                                     updatePrefs { it.copy(subtitleStyle = subStyle.copy(outline = !subStyle.outline)) }
@@ -517,25 +518,25 @@ fun SettingsScreen(
                         ) {
                             val inviteCount = container.together.invites.collectAsState().value.size
                             FormActionRow(
-                                title = "Join a Room",
+                                title = "Join a room",
                                 icon = Icons.Filled.Group,
                                 trailingText = if (inviteCount > 0) {
-                                    if (inviteCount == 1) "1 Invite" else "$inviteCount Invites"
+                                    if (inviteCount == 1) "1 invite" else "$inviteCount invites"
                                 } else {
-                                    "Enter Code"
+                                    "Enter code"
                                 },
                                 showChevron = true,
                                 onClick = { subScreen = SettingsSubScreen.JoinTogether },
                             )
                             FormActionRow(
-                                title = "Who Can Invite You",
+                                title = "Who can invite you",
                                 icon = Icons.Filled.PersonAdd,
                                 trailingText = (invitePolicy ?: TogetherInvitePolicy.EVERYONE).displayName,
                                 showChevron = true,
                                 onClick = { activePicker = SettingsPicker.INVITE_POLICY },
                             )
                             FormActionRow(
-                                title = "People & Groups",
+                                title = "People & groups",
                                 icon = Icons.Filled.Groups,
                                 trailingText = "Manage",
                                 showChevron = true,
@@ -557,7 +558,7 @@ fun SettingsScreen(
                                 )
                             }
                             FormActionRow(
-                                title = "Switch Profile",
+                                title = "Switch profile",
                                 trailingText = authenticated?.user?.displayName,
                                 showChevron = true,
                                 leading = {
@@ -566,18 +567,18 @@ fun SettingsScreen(
                                 onClick = onOpenProfiles,
                             )
                             FormActionRow(
-                                title = "Profile Avatar",
+                                title = "Profile avatar",
                                 trailingText = ProfileIcon.resolve(authenticated?.user?.avatarIcon).label,
                                 showChevron = true,
                                 leading = { ProfileAvatar(null, authenticated?.user?.avatarIcon, size = 22.dp) },
                                 onClick = { subScreen = SettingsSubScreen.AvatarPicker },
                             )
                             FormActionRow(
-                                title = "Switch Server",
+                                title = "Switch server",
                                 onClick = { scope.launch { authSession.signOutAndSwitchServer() } },
                             )
                             FormActionRow(
-                                title = "Sign Out",
+                                title = "Sign out",
                                 titleColor = colors.danger,
                                 onClick = { scope.launch { authSession.signOut() } },
                             )
@@ -604,7 +605,7 @@ fun SettingsScreen(
                                 )
                             }
                             FormActionRow(
-                                title = "Forget This Server",
+                                title = "Forget this server",
                                 titleColor = colors.danger,
                                 onClick = { confirmForgetServer = true },
                             )
@@ -630,7 +631,7 @@ fun SettingsScreen(
         SettingsPicker.AUDIO_LANGUAGE -> {
             val current = prefs.audioLanguage?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
             LunePickerDialog(
-                title = "Audio Language",
+                title = "Audio language",
                 options = AUDIO_LANGUAGE_OPTIONS.map { (code, label) ->
                     PickerOption(label = label, selected = code == current) {
                         updatePrefs { it.copy(audioLanguage = code) }
@@ -642,7 +643,7 @@ fun SettingsScreen(
         SettingsPicker.SUBTITLE_LANGUAGE -> {
             val current = prefs.subtitleLanguage?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "en"
             LunePickerDialog(
-                title = "Subtitle Language",
+                title = "Subtitle language",
                 options = PREFERENCE_LANGUAGES.map { (code, label) ->
                     PickerOption(label = label, selected = code == current) {
                         updatePrefs { it.copy(subtitleLanguage = code) }
@@ -654,7 +655,7 @@ fun SettingsScreen(
         SettingsPicker.INVITE_POLICY -> {
             val current = invitePolicy ?: TogetherInvitePolicy.EVERYONE
             LunePickerDialog(
-                title = "Who Can Invite You",
+                title = "Who can invite you",
                 options = TogetherInvitePolicy.entries.map { policy ->
                     PickerOption(label = policy.displayName, selected = policy == current) {
                         val previous = invitePolicy

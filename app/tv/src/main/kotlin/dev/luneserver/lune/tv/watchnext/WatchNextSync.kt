@@ -135,7 +135,10 @@ class WatchNextSync(context: Context, private val client: LuneClient) {
             builder.setTitle(item.title)
             item.year?.takeIf { it > 0 }?.let { builder.setReleaseDate(it.toString()) }
         }
-        item.overview?.trim()?.takeIf { it.isNotEmpty() }?.let { builder.setDescription(it) }
+        val contextLine = contextLine(entry)
+        val overview = item.overview?.trim()?.takeIf { it.isNotEmpty() }
+        val description = listOfNotNull(contextLine.takeIf { it.isNotEmpty() }, overview).joinToString(" — ")
+        if (description.isNotEmpty()) builder.setDescription(description)
         artworkUri?.let { builder.setPosterArtUri(it) }
 
         val durationMs = item.durationMs.takeIf { it > 0 } ?: entry.progress?.durationMs ?: 0L
@@ -211,6 +214,31 @@ class WatchNextSync(context: Context, private val client: LuneClient) {
 
         fun deepLink(action: String, itemId: String): Uri =
             Uri.Builder().scheme("lune").authority(action).appendQueryParameter("id", itemId).build()
+
+        /**
+         * Sentence-case reason-first context line matching `lune-apple` Top Shelf (`85e8469`):
+         * leads with why the item is here (`Continue watching` / `Next up`), plus 4K and HDR
+         * badges only (never resolution <4K or audio clutter).
+         */
+        fun contextLine(entry: HomeUpNextItem): String {
+            val item = entry.item
+            val reason = if (entry.isNextUp) "Next up" else "Continue watching"
+            val parts = buildList {
+                add(reason)
+                if (item.kind == "episode") {
+                    LuneFormat.episodeCode(item.seasonNumber, item.episodeNumber, item.absoluteEpisodeNumber)?.let { add(it) }
+                }
+                val time = if (entry.isNextUp) {
+                    LuneFormat.formatDuration(item.durationMs)
+                } else {
+                    LuneFormat.formatRemaining(entry.progress, item.durationMs)
+                }
+                if (time.isNotEmpty()) add(time)
+                if (LuneFormat.formatResolution(item.videoWidth, item.videoHeight) == "4K") add("4K")
+                LuneFormat.formatHdr(item.videoHdr)?.let { add(it) }
+            }
+            return parts.joinToString(" · ")
+        }
 
         /** Same order as Home: combined by recency, or Continue Watching then Next Up. */
         fun buildEntries(
