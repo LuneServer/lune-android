@@ -8,17 +8,25 @@ import dev.luneserver.lune.core.network.models.SubtitleStreamDTO
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/**
+ * Shared formatting helpers mirroring `lune-apple` (`LuneShellFormat.swift`) and `lune` web
+ * (`posterCaption.ts` / PR #125). Whole minutes rounded down, sentence case, and zero ratings
+ * inside poster captions.
+ */
 object LuneFormat {
     fun formatDuration(durationMs: Long): String {
         if (durationMs <= 0L) return ""
         val totalMin = (durationMs / 60_000L).toInt()
+        if (totalMin < 1) {
+            val sec = (durationMs / 1_000L).toInt().coerceAtLeast(1)
+            return "${sec}s"
+        }
         val hours = totalMin / 60
         val mins = totalMin % 60
         return when {
             hours > 0 && mins > 0 -> "${hours}h ${mins}m"
             hours > 0 -> "${hours}h"
-            totalMin > 0 -> "${totalMin}m"
-            else -> "<1m"
+            else -> "${totalMin}m"
         }
     }
 
@@ -28,7 +36,7 @@ object LuneFormat {
             return formatDuration(total)
         }
         val remaining = (total - progress.positionMs).coerceAtLeast(0L)
-        if (remaining < 60_000L) return "<1m left"
+        if (remaining <= 0L) return ""
         return "${formatDuration(remaining)} left"
     }
 
@@ -54,11 +62,11 @@ object LuneFormat {
         }
     }
 
-    /** `S01E05`, `E05`, or `EP 05` (absolute numbering), matching lune-apple's `LuneShellFormat.episodeCode`. */
+    /** `S01E05`, `E05`, or `EP 05` (absolute numbering), matching `LuneShellFormat.episodeCode`. */
     fun episodeCode(seasonNumber: Int?, episodeNumber: Int?, absolute: Int?): String? =
         episodeCode(seasonNumber, episodeNumber) ?: absolute?.let { String.format(Locale.US, "EP %02d", it) }
 
-    /** Poster subtitle: episode code or year, then runtime (`2019 · 2h 4m`). */
+    /** Poster subtitle: episode code or year, then runtime (`2019 · 2h 3m`, `S05E08 · 42m`). */
     fun cardSubtitle(item: MediaItemSummaryDTO): String? {
         val parts = mutableListOf<String>()
         val code = if (item.kind == "episode") episodeCode(item.seasonNumber, item.episodeNumber, item.absoluteEpisodeNumber) else null
@@ -70,13 +78,13 @@ object LuneFormat {
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }
 
-    /** Series poster subtitle: year, then season or episode count. */
+    /** Series poster subtitle: year, then season or episode count (sentence case). */
     fun cardSubtitle(series: SeriesSummaryDTO): String? {
         val parts = mutableListOf<String>()
         if ((series.year ?: 0) > 0) parts += series.year.toString()
         when {
-            series.seasonCount > 1 -> parts += "${series.seasonCount} Seasons"
-            series.episodeCount > 0 -> parts += if (series.episodeCount == 1) "1 Episode" else "${series.episodeCount} Episodes"
+            series.seasonCount > 1 -> parts += "${series.seasonCount} seasons"
+            series.episodeCount > 0 -> parts += if (series.episodeCount == 1) "1 episode" else "${series.episodeCount} episodes"
         }
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }
@@ -85,7 +93,7 @@ object LuneFormat {
     fun cardTitle(item: MediaItemSummaryDTO): String =
         if (item.kind == "episode" && !item.seriesTitle.isNullOrEmpty()) item.seriesTitle!! else item.title
 
-    /** Recently Added episode subtitle: `S01E05 · Title` (or just the code). */
+    /** Recently Added episode subtitle: `S01E05 · Title` (or just the code if the title repeats it). */
     fun recentCardSubtitle(item: MediaItemSummaryDTO): String? {
         if (item.kind != "episode") return cardSubtitle(item)
         val code = episodeCode(item.seasonNumber, item.episodeNumber, item.absoluteEpisodeNumber) ?: return cardSubtitle(item)
@@ -93,12 +101,12 @@ object LuneFormat {
         return if (title.isEmpty() || title.uppercase() == code) code else "$code · $title"
     }
 
-    fun newEpisodesSubtitle(count: Int): String = if (count == 1) "1 New Episode" else "$count New Episodes"
+    fun newEpisodesSubtitle(count: Int): String = if (count == 1) "1 new episode" else "$count new episodes"
 
     fun episodeSubtitle(item: MediaItemSummaryDTO): String {
-        val code = episodeCode(item.seasonNumber, item.episodeNumber)
+        val code = episodeCode(item.seasonNumber, item.episodeNumber, item.absoluteEpisodeNumber)
         return when {
-            code != null && item.title.isNotBlank() -> "$code · ${item.title}"
+            code != null && item.title.isNotBlank() && !item.title.trim().equals(code, ignoreCase = true) -> "$code · ${item.title}"
             code != null -> code
             else -> item.title
         }
@@ -109,6 +117,7 @@ object LuneFormat {
         val h = height ?: 0
         return when {
             w >= 3800 || h >= 2100 -> "4K"
+            w >= 2500 || h >= 1400 -> "1440p"
             w >= 1900 || h >= 1000 -> "1080p"
             w >= 1200 || h >= 700 -> "720p"
             h > 0 -> "${h}p"
@@ -119,10 +128,11 @@ object LuneFormat {
     fun formatHdr(videoHdr: String?): String? {
         val v = videoHdr?.trim()?.lowercase() ?: return null
         return when {
-            v.isEmpty() || v == "sdr" -> null
+            v.isEmpty() || v == "sdr" || v == "none" -> null
             v.contains("dovi") || v.contains("dolby") -> "DV"
             v.contains("hdr10+") -> "HDR10+"
-            v.contains("hdr") || v.contains("hlg") || v.contains("pq") -> "HDR"
+            v.contains("hlg") -> "HLG"
+            v.contains("hdr") || v.contains("pq") -> "HDR"
             else -> videoHdr.uppercase()
         }
     }
