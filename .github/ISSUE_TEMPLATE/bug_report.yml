@@ -1,0 +1,40 @@
+name: Bug report
+description: Something in the app is not working
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Remove secrets before posting.** Strip tokens, URLs containing `token=`, and IP addresses from logs and screenshots. For security issues, use SECURITY.md instead.
+  - type: input
+    id: app_version
+    attributes:
+      label: App version
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and OS version
+      placeholder: "Chromecast with Google TV, Android 12"
+    validations:
+      required: true
+  - type: input
+    id: server_version
+    attributes:
+      label: Lune server version
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you did, what you expected, and what happened.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      render: shell
