@@ -24,6 +24,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,8 @@ import dev.luneserver.lune.core.network.models.LibraryDTO
 import dev.luneserver.lune.core.network.models.MediaItemSummaryDTO
 import dev.luneserver.lune.core.network.models.SeriesSummaryDTO
 import dev.luneserver.lune.core.network.models.PosterBadge
+import dev.luneserver.lune.core.ui.ambient.LocalLuneAmbientFocus
+import dev.luneserver.lune.core.ui.ambient.LuneAmbient
 import dev.luneserver.lune.core.ui.components.PosterBadgeData
 import dev.luneserver.lune.core.ui.format.LuneFormat
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
@@ -62,6 +65,7 @@ fun SearchScreen(
     libraries: List<LibraryDTO>,
 ) {
     val colors = LuneThemeTokens.colors
+    val ambientFocus = LocalLuneAmbientFocus.current
     val enabledBadges: Set<PosterBadge> = remember(authSession.currentUser?.preferences?.posterBadges) {
         authSession.currentUser?.preferences?.posterBadges?.toSet() ?: emptySet()
     }
@@ -70,6 +74,17 @@ fun SearchScreen(
     var seriesResults by remember { mutableStateOf<List<SeriesSummaryDTO>>(emptyList()) }
     var itemResults by remember { mutableStateOf<List<MediaItemSummaryDTO>>(emptyList()) }
     var genres by remember { mutableStateOf<List<String>>(emptyList()) }
+    var focusedArtwork by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(focusedArtwork) {
+        val target = focusedArtwork ?: return@LaunchedEffect
+        ambientFocus?.prepareArtwork(target)
+        delay(LuneAmbient.FOCUS_REST_MS)
+        ambientFocus?.setArtwork("search", target)
+    }
+    DisposableEffect(Unit) {
+        onDispose { ambientFocus?.clear("search") }
+    }
 
     LaunchedEffect(libraries) {
         val allGenres = linkedSetOf<String>()
@@ -102,7 +117,6 @@ fun SearchScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.canvas)
             .padding(top = 24.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
@@ -157,12 +171,12 @@ fun SearchScreen(
                     .padding(horizontal = LuneSpacing.screenHorizontal),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Browse by Genre", color = colors.ink, style = LuneFont.sectionTitle)
+                Text("Browse by genre", color = colors.ink, style = LuneFont.sectionTitle)
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(4),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 48.dp),
+                    contentPadding = PaddingValues(bottom = LuneSpacing.bottomSafePadding),
                 ) {
                     items(genres, key = { it }) { genre ->
                         LuneGlassButton(
@@ -186,7 +200,7 @@ fun SearchScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 48.dp),
+                contentPadding = PaddingValues(bottom = LuneSpacing.bottomSafePadding),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 if (seriesResults.isNotEmpty()) {
@@ -209,6 +223,9 @@ fun SearchScreen(
                                         posterUrl = s.posterUrl,
                                         enabledBadges = enabledBadges,
                                         badgeData = PosterBadgeData.of(s),
+                                        onFocusChange = { focused ->
+                                            if (focused) focusedArtwork = s.backdropUrl ?: s.posterUrl
+                                        },
                                         onClick = { router.navigate(AppDestination.SeriesDetail(s.libraryId, s.title)) },
                                     )
                                 }
@@ -220,7 +237,7 @@ fun SearchScreen(
                     item(key = "item_results") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
-                                text = "Movies & Episodes",
+                                text = "Movies & episodes",
                                 color = colors.ink,
                                 style = LuneFont.sectionTitle,
                                 modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
@@ -236,6 +253,9 @@ fun SearchScreen(
                                         posterUrl = item.posterUrl,
                                         enabledBadges = enabledBadges,
                                         badgeData = PosterBadgeData.of(item),
+                                        onFocusChange = { focused ->
+                                            if (focused) focusedArtwork = item.backdropUrl ?: item.posterUrl
+                                        },
                                         onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
                                     )
                                 }

@@ -44,7 +44,7 @@ import dev.luneserver.lune.core.network.models.NotificationSeverity
 import dev.luneserver.lune.core.network.models.TogetherInvite
 import dev.luneserver.lune.core.network.models.TogetherPlaybackState
 import dev.luneserver.lune.core.network.models.UserNotificationDTO
-import dev.luneserver.lune.core.ui.components.LunePillBadge
+import dev.luneserver.lune.core.ui.components.LuneChip
 import dev.luneserver.lune.core.ui.tokens.LuneFont
 import dev.luneserver.lune.core.ui.tokens.LuneSpacing
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
@@ -145,8 +145,8 @@ fun NotificationsScreen(
             )
             if (hasUnseen) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state.unreadCount > 0) LunePillBadge(text = "${NotificationsFormat.badgeLabel(state.unreadCount)} Unread")
-                    if (invites.isNotEmpty()) LunePillBadge(text = if (invites.size == 1) "1 Invite" else "${invites.size} Invites")
+                    if (state.unreadCount > 0) LuneChip(text = "${NotificationsFormat.badgeLabel(state.unreadCount)} unread")
+                    if (invites.isNotEmpty()) LuneChip(text = if (invites.size == 1) "1 invite" else "${invites.size} invites")
                 }
             }
             if (state.isLoading && isEmpty) {
@@ -165,7 +165,7 @@ fun NotificationsScreen(
         ) {
             if (invites.isNotEmpty()) {
                 item(key = "invites") {
-                    SettingsGroup(title = "Watch Together Invites") {
+                    SettingsGroup(title = "Watch Together invites") {
                         invites.forEachIndexed { index, invite ->
                             FormActionRow(
                                 title = "${invite.fromDisplayName} invited you to watch ${inviteTitle(invite)}",

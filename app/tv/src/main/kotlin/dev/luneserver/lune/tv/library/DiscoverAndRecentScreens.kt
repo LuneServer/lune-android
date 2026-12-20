@@ -1,6 +1,5 @@
 package dev.luneserver.lune.tv.library
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +12,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -25,19 +25,21 @@ import androidx.compose.ui.unit.dp
 import dev.luneserver.lune.core.network.auth.AuthSession
 import dev.luneserver.lune.core.network.client.LuneClient
 import dev.luneserver.lune.core.network.models.MediaItemSummaryDTO
-import dev.luneserver.lune.core.network.models.MediaListQuery
-import dev.luneserver.lune.core.network.models.SeriesSummaryDTO
-import dev.luneserver.lune.core.ui.components.LunePosterCard
 import dev.luneserver.lune.core.network.models.PosterBadge
 import dev.luneserver.lune.core.network.models.RecentlyAddedEntryDTO
+import dev.luneserver.lune.core.network.models.SeriesSummaryDTO
+import dev.luneserver.lune.core.ui.ambient.LocalLuneAmbientFocus
+import dev.luneserver.lune.core.ui.ambient.LuneAmbient
+import dev.luneserver.lune.core.ui.components.LunePosterCard
 import dev.luneserver.lune.core.ui.components.PosterBadgeData
 import dev.luneserver.lune.core.ui.format.LuneFormat
-import dev.luneserver.lune.tv.home.loadRecentEntries
 import dev.luneserver.lune.core.ui.tokens.LuneFont
 import dev.luneserver.lune.core.ui.tokens.LuneSpacing
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
+import dev.luneserver.lune.tv.home.loadRecentEntries
 import dev.luneserver.lune.tv.navigation.AppDestination
 import dev.luneserver.lune.tv.navigation.AppRouter
+import kotlinx.coroutines.delay
 
 @Composable
 fun DiscoverScreen(
@@ -47,12 +49,24 @@ fun DiscoverScreen(
     value: String,
 ) {
     val colors = LuneThemeTokens.colors
+    val ambientFocus = LocalLuneAmbientFocus.current
     val epoch by router.libraryRefreshEpoch.collectAsState()
     var series by remember(kind, value) { mutableStateOf<List<SeriesSummaryDTO>>(emptyList()) }
     var items by remember(kind, value) { mutableStateOf<List<MediaItemSummaryDTO>>(emptyList()) }
     var loading by remember(kind, value) { mutableStateOf(true) }
+    var focusedArtwork by remember(kind, value) { mutableStateOf<String?>(null) }
     val enabledBadges: Set<PosterBadge> = remember(authSession.currentUser?.preferences?.posterBadges) {
         authSession.currentUser?.preferences?.posterBadges?.toSet() ?: emptySet()
+    }
+
+    LaunchedEffect(focusedArtwork) {
+        val target = focusedArtwork ?: return@LaunchedEffect
+        ambientFocus?.prepareArtwork(target)
+        delay(LuneAmbient.FOCUS_REST_MS)
+        ambientFocus?.setArtwork("discover", target)
+    }
+    DisposableEffect(kind, value) {
+        onDispose { ambientFocus?.clear("discover") }
     }
 
     LaunchedEffect(kind, value, epoch) {
@@ -68,13 +82,16 @@ fun DiscoverScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.canvas)
             .padding(top = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Column(modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal)) {
-            Text(kind.name, color = colors.inkMuted, style = LuneFont.pill)
             Text(value, color = colors.inkStrong, style = LuneFont.heroTitle)
+            Text(
+                text = kind.name.lowercase().replaceFirstChar { it.uppercase() },
+                color = colors.inkSecondary,
+                style = LuneFont.meta,
+            )
         }
 
         if (loading) {
@@ -91,7 +108,7 @@ fun DiscoverScreen(
                 contentPadding = PaddingValues(
                     start = LuneSpacing.screenHorizontal,
                     end = LuneSpacing.screenHorizontal,
-                    bottom = 48.dp,
+                    bottom = LuneSpacing.bottomSafePadding,
                 ),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -104,16 +121,22 @@ fun DiscoverScreen(
                         posterUrl = s.posterUrl,
                         enabledBadges = enabledBadges,
                         badgeData = PosterBadgeData.of(s),
+                        onFocusChange = { focused ->
+                            if (focused) focusedArtwork = s.backdropUrl ?: s.posterUrl
+                        },
                         onClick = { router.navigate(AppDestination.SeriesDetail(s.libraryId, s.title)) },
                     )
                 }
                 items(items, key = { "i_${it.id}" }) { item ->
                     LunePosterCard(
-                        title = item.title,
+                        title = LuneFormat.cardTitle(item),
                         subtitle = LuneFormat.cardSubtitle(item),
                         posterUrl = item.posterUrl,
                         enabledBadges = enabledBadges,
                         badgeData = PosterBadgeData.of(item),
+                        onFocusChange = { focused ->
+                            if (focused) focusedArtwork = item.backdropUrl ?: item.posterUrl
+                        },
                         onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
                     )
                 }
@@ -131,11 +154,23 @@ fun RecentLibraryScreen(
     libraryKind: String? = null,
 ) {
     val colors = LuneThemeTokens.colors
+    val ambientFocus = LocalLuneAmbientFocus.current
     val epoch by router.libraryRefreshEpoch.collectAsState()
     var entries by remember(libraryId) { mutableStateOf<List<RecentlyAddedEntryDTO>>(emptyList()) }
     var loading by remember(libraryId) { mutableStateOf(true) }
+    var focusedArtwork by remember(libraryId) { mutableStateOf<String?>(null) }
     val enabledBadges: Set<PosterBadge> = remember(authSession.currentUser?.preferences?.posterBadges) {
         authSession.currentUser?.preferences?.posterBadges?.toSet() ?: emptySet()
+    }
+
+    LaunchedEffect(focusedArtwork) {
+        val target = focusedArtwork ?: return@LaunchedEffect
+        ambientFocus?.prepareArtwork(target)
+        delay(LuneAmbient.FOCUS_REST_MS)
+        ambientFocus?.setArtwork("recent_$libraryId", target)
+    }
+    DisposableEffect(libraryId) {
+        onDispose { ambientFocus?.clear("recent_$libraryId") }
     }
 
     LaunchedEffect(libraryId, epoch) {
@@ -147,14 +182,13 @@ fun RecentLibraryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.canvas)
             .padding(top = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text(
-            text = "Recently Added in $libraryName",
+            text = "Recently added in $libraryName",
             color = colors.inkStrong,
-            style = LuneFont.sectionTitle,
+            style = LuneFont.heroTitle,
             modifier = Modifier.padding(horizontal = LuneSpacing.screenHorizontal),
         )
         if (loading && entries.isEmpty()) {
@@ -171,7 +205,7 @@ fun RecentLibraryScreen(
                 contentPadding = PaddingValues(
                     start = LuneSpacing.screenHorizontal,
                     end = LuneSpacing.screenHorizontal,
-                    bottom = 48.dp,
+                    bottom = LuneSpacing.bottomSafePadding,
                 ),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -188,6 +222,9 @@ fun RecentLibraryScreen(
                             enabledBadges = enabledBadges,
                             badgeData = PosterBadgeData.of(series),
                             watched = entry.watched,
+                            onFocusChange = { focused ->
+                                if (focused) focusedArtwork = series.backdropUrl ?: series.posterUrl
+                            },
                             onClick = { router.navigate(AppDestination.SeriesDetail(series.libraryId, series.title)) },
                         )
                     } else if (item != null) {
@@ -198,6 +235,9 @@ fun RecentLibraryScreen(
                             enabledBadges = enabledBadges,
                             badgeData = PosterBadgeData.of(item),
                             watched = entry.watched,
+                            onFocusChange = { focused ->
+                                if (focused) focusedArtwork = item.backdropUrl ?: item.posterUrl
+                            },
                             onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
                         )
                     }
