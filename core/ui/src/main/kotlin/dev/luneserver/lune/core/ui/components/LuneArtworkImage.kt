@@ -3,7 +3,6 @@ package dev.luneserver.lune.core.ui.components
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -11,7 +10,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -65,110 +63,64 @@ fun buildLuneImageLoader(context: Context, client: LuneClient): ImageLoader {
 
 /**
  * Loads server or external artwork with bucketed `?w=` sizing for supported Lune endpoints.
- *
- * Pass [targetWidth] whenever the slot's rendered dp width is known to avoid subcomposition;
- * when omitted, measures the container's bounded width via [BoxWithConstraints].
+ * [targetWidth] is the slot's rendered dp width, rounded up with screen density via [ArtworkSizing].
  */
 @Composable
 fun LuneArtworkImage(
     pathOrUrl: String?,
     contentDescription: String?,
+    targetWidth: Dp,
     modifier: Modifier = Modifier,
-    targetWidth: Dp? = null,
     contentScale: ContentScale = ContentScale.Crop,
     alignment: Alignment = Alignment.TopCenter,
     showWatermarkFallback: Boolean = true,
 ) {
     val colors = LuneThemeTokens.colors
-    val density = LocalDensity.current.density
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp.toFloat()
-
-    if (targetWidth != null) {
-        val bucket = ArtworkSizing.bucketForDisplayWidth(targetWidth.value, density)
-        Box(
-            modifier = modifier.background(colors.surface),
-            contentAlignment = Alignment.Center,
-        ) {
-            LuneArtworkImageContent(
-                pathOrUrl = pathOrUrl,
-                widthBucket = bucket,
-                contentDescription = contentDescription,
-                contentScale = contentScale,
-                alignment = alignment,
-                showWatermarkFallback = showWatermarkFallback,
-            )
-        }
-    } else {
-        BoxWithConstraints(
-            modifier = modifier.background(colors.surface),
-            contentAlignment = Alignment.Center,
-        ) {
-            val bucket = if (constraints.hasBoundedWidth && constraints.maxWidth > 0) {
-                ArtworkSizing.bucketForPixelWidth(constraints.maxWidth.toFloat())
-            } else {
-                ArtworkSizing.bucketForDisplayWidth(screenWidthDp, density)
-            }
-            LuneArtworkImageContent(
-                pathOrUrl = pathOrUrl,
-                widthBucket = bucket,
-                contentDescription = contentDescription,
-                contentScale = contentScale,
-                alignment = alignment,
-                showWatermarkFallback = showWatermarkFallback,
-            )
-        }
-    }
-}
-
-@Composable
-private fun LuneArtworkImageContent(
-    pathOrUrl: String?,
-    widthBucket: Int,
-    contentDescription: String?,
-    contentScale: ContentScale,
-    alignment: Alignment,
-    showWatermarkFallback: Boolean,
-) {
-    val colors = LuneThemeTokens.colors
     val artworkCtx = LocalLuneArtworkContext.current
+    val widthBucket = ArtworkSizing.bucketForDisplayWidth(targetWidth.value, LocalDensity.current.density)
     val resolvedUrl = artworkCtx?.resolveArtworkUrl?.invoke(pathOrUrl, widthBucket)
         ?: pathOrUrl?.let { ArtworkSizing.withWidth(it, widthBucket) }
 
-    if (showWatermarkFallback) {
-        LuneHorizonMark(
-            size = 24.dp,
-            includeClearspace = false,
-            monochromeColor = colors.inkMuted.copy(alpha = 0.25f),
-        )
-    }
-    if (!resolvedUrl.isNullOrBlank()) {
-        val context = LocalContext.current
-        // resolvedUrl includes `?w=<bucket>` for resizable endpoints, keeping Coil's memory and
-        // disk cache entries isolated by width so card thumbnails never satisfy hero requests.
-        val request = remember(context, resolvedUrl) {
-            ImageRequest.Builder(context)
-                .data(resolvedUrl)
-                .diskCacheKey(resolvedUrl)
-                .crossfade(220)
-                .build()
+    Box(
+        modifier = modifier.background(colors.surface),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (showWatermarkFallback) {
+            LuneHorizonMark(
+                size = 24.dp,
+                includeClearspace = false,
+                monochromeColor = colors.inkMuted.copy(alpha = 0.25f),
+            )
         }
-        if (artworkCtx != null) {
-            AsyncImage(
-                model = request,
-                imageLoader = artworkCtx.imageLoader,
-                contentDescription = contentDescription,
-                contentScale = contentScale,
-                alignment = alignment,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            AsyncImage(
-                model = request,
-                contentDescription = contentDescription,
-                contentScale = contentScale,
-                alignment = alignment,
-                modifier = Modifier.fillMaxSize(),
-            )
+        if (!resolvedUrl.isNullOrBlank()) {
+            val context = LocalContext.current
+            // resolvedUrl includes `?w=<bucket>` for resizable endpoints, keeping Coil's memory and
+            // disk cache entries isolated by width so card thumbnails never satisfy hero requests.
+            val request = remember(context, resolvedUrl) {
+                ImageRequest.Builder(context)
+                    .data(resolvedUrl)
+                    .diskCacheKey(resolvedUrl)
+                    .crossfade(220)
+                    .build()
+            }
+            if (artworkCtx != null) {
+                AsyncImage(
+                    model = request,
+                    imageLoader = artworkCtx.imageLoader,
+                    contentDescription = contentDescription,
+                    contentScale = contentScale,
+                    alignment = alignment,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                AsyncImage(
+                    model = request,
+                    contentDescription = contentDescription,
+                    contentScale = contentScale,
+                    alignment = alignment,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
