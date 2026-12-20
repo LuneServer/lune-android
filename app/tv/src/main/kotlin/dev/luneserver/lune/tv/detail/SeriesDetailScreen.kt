@@ -303,7 +303,7 @@ fun SeriesDetailScreen(
 
                         if (repId != null) {
                             LuneGlassButton(
-                                text = if (series.inWatchlist) "In My List" else "My List",
+                                text = "Watchlist",
                                 icon = if (series.inWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                                 active = series.inWatchlist,
                                 onArtwork = true,

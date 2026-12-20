@@ -380,7 +380,7 @@ fun ItemDetailScreen(
                         }
 
                         LuneGlassButton(
-                            text = if (item.inWatchlist) "In My List" else "My List",
+                            text = "Watchlist",
                             icon = if (item.inWatchlist) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                             active = item.inWatchlist,
                             onArtwork = true,

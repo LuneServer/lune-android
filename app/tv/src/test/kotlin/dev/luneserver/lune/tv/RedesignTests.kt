@@ -141,11 +141,11 @@ class RedesignTests {
             DevicePairingErrors.friendlyMessage(LuneApiError.RateLimited(30)),
         )
         assertEquals(
-            "This Android TV is waiting for the server owner to approve it.",
+            "This TV is waiting for the server owner to approve it.",
             DevicePairingErrors.friendlyMessage(LuneApiError.AirlockPendingApproval()),
         )
         assertEquals(
-            "This Android TV was removed from the server. Pair it again to continue.",
+            "This TV was removed from the server. Pair it again to continue.",
             DevicePairingErrors.friendlyMessage(LuneApiError.AirlockDeviceRevoked()),
         )
         assertEquals(

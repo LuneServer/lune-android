@@ -29,7 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.luneserver.lune.core.network.auth.AuthSession
@@ -37,6 +39,7 @@ import dev.luneserver.lune.core.network.client.LuneApiError
 import dev.luneserver.lune.core.network.models.DeviceStartResponse
 import dev.luneserver.lune.core.network.models.SystemInfo
 import dev.luneserver.lune.core.ui.brand.LuneLockup
+import dev.luneserver.lune.core.ui.components.LuneChip
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
 import dev.luneserver.lune.core.ui.components.LunePrimaryButton
 import dev.luneserver.lune.core.ui.components.LuneStatusDot
@@ -46,6 +49,7 @@ import dev.luneserver.lune.core.ui.tokens.LuneFont
 import dev.luneserver.lune.core.ui.tokens.LuneRadius
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 import kotlinx.coroutines.delay
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * Sentence-case error mapper for device pairing & sign-in (`lune-apple` PR #49 `DevicePairingView.swift`).
@@ -57,8 +61,8 @@ internal object DevicePairingErrors {
     fun friendlyMessage(error: Throwable): String = when (error) {
         is LuneApiError.NetworkError -> "Couldn't reach the server. Check your network, then try again."
         is LuneApiError.RateLimited -> "Too many tries. Wait a moment, then get a new code."
-        is LuneApiError.AirlockPendingApproval -> "This Android TV is waiting for the server owner to approve it."
-        is LuneApiError.AirlockDeviceRevoked -> "This Android TV was removed from the server. Pair it again to continue."
+        is LuneApiError.AirlockPendingApproval -> "This TV is waiting for the server owner to approve it."
+        is LuneApiError.AirlockDeviceRevoked -> "This TV was removed from the server. Pair it again to continue."
         is LuneApiError.ExpiredToken -> "That code expired. Get a new one to sign in."
         is LuneApiError.AccessDenied -> "Sign-in was denied. Get a new code to try again."
         is LuneApiError.Unauthenticated -> "Your sign-in expired. Scan the code or sign in with your password."
@@ -78,6 +82,9 @@ internal object DevicePairingErrors {
         val lowered = trimmed.lowercase()
         if (lowered.contains("authentication required") || lowered.contains("not signed in")) {
             return "Your sign-in expired. Scan the code or sign in with your password."
+        }
+        if (lowered.contains("failed to connect") || lowered.contains("unable to resolve host") || lowered.contains("timeout")) {
+            return "Couldn't reach the server. Check the address and your network, then try again."
         }
         return trimmed.replaceFirstChar { it.uppercase() }
     }
@@ -102,6 +109,14 @@ fun DevicePairingScreen(
 
     val pairingOrigin = remember(systemInfo, serverUrl) {
         systemInfo.canonicalPairingOrigin(serverUrl)
+    }
+    val displayHostUrl = remember(pairingOrigin) {
+        "$pairingOrigin/pair"
+            .removePrefix("https://")
+            .removePrefix("http://")
+    }
+    val hostLabel = remember(serverUrl) {
+        serverUrl.toHttpUrlOrNull()?.host?.takeIf { it.isNotBlank() } ?: serverUrl
     }
 
     // Auto-starts regardless of any stale notice or prior error (`lune-apple` PR #49).
@@ -148,126 +163,170 @@ fun DevicePairingScreen(
         notice?.takeIf { it.isNotBlank() }?.let { DevicePairingErrors.friendlyRawMessage(it) }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.canvas)
-            .padding(48.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        LuneSurfaceCard(paddingHorizontal = 36.dp, paddingVertical = 32.dp) {
+    OnboardingAmbientBackdrop {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(22.dp),
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(40.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column(
-                    modifier = Modifier.width(440.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                LuneLockup(markSize = 28.dp)
+                LuneChip(text = hostLabel, foregroundColor = colors.inkSecondary)
+            }
+
+            LuneSurfaceCard(paddingHorizontal = 36.dp, paddingVertical = 32.dp) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(40.dp),
                 ) {
-                    LuneLockup(markSize = 28.dp)
-                    Text(
-                        text = "Sign in on your phone or computer",
-                        color = colors.inkStrong,
-                        style = LuneFont.onboardingTitle,
-                    )
-                    if (friendlyNotice != null) {
-                        Text(text = friendlyNotice, color = colors.inkSecondary, fontSize = 13.sp)
-                    }
-                    Text(
-                        text = "Scan the QR code or visit $pairingOrigin/pair and enter this code:",
-                        color = colors.inkSecondary,
-                        style = LuneFont.body,
-                    )
-
-                    val code = pairing?.userCode
-                    val isExpired = errorMessage != null || (code != null && remainingSec <= 0)
-                    if (code != null && !isExpired) {
-                        Text(
-                            text = code,
-                            color = colors.inkStrong,
-                            style = LuneFont.pairingCode,
-                        )
-                        val mins = remainingSec / 60
-                        val secs = remainingSec % 60
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            // Live Blue Rule: only the active approval wait pulses Lunar Blue.
-                            LuneStatusDot(label = "Waiting for approval…", tone = LuneStatusTone.LIVE)
-                            Text("·", color = colors.inkMuted, style = LuneFont.cardSubtitle)
-                            Text(
-                                text = "Expires in %d:%02d".format(mins, secs),
-                                color = colors.inkSecondary,
-                                style = LuneFont.cardSubtitle,
-                            )
-                        }
-                    } else if (isStarting) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            CircularProgressIndicator(
-                                color = colors.ink,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text("Generating sign-in code…", color = colors.inkSecondary, fontSize = 14.sp)
-                        }
-                    }
-
-                    if (errorMessage != null) {
-                        Text(text = errorMessage!!, color = colors.danger, fontSize = 13.sp)
-                    }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    // Natural-width single-line pills that wrap cleanly when needed (`lune-apple` #49).
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    // Left column: High-contrast QR code (matches lune-apple DevicePairingView)
+                    val pairUrl = pairing?.userCode?.let { "$pairingOrigin/pair?code=$it" }
+                    val qrBitmap = remember(pairUrl) { pairUrl?.let { QrCodeGenerator.generate(it, 320) } }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        if (code == null || isExpired) {
-                            LunePrimaryButton(
-                                text = if (isStarting) "Generating…" else "New code",
-                                enabled = !isStarting,
-                                onClick = { reloadNonce++ },
-                            )
+                        Box(
+                            modifier = Modifier
+                                .size(210.dp)
+                                .clip(RoundedCornerShape(LuneRadius.md))
+                                .background(Color.White)
+                                .padding(14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (qrBitmap != null) {
+                                Image(
+                                    bitmap = qrBitmap.asImageBitmap(),
+                                    contentDescription = "Pairing QR code",
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    color = Color(0xFF0C0D12),
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
                         }
-                        LuneGlassButton(
-                            text = "Sign in with password",
-                            onClick = onSwitchToPassword,
-                        )
-                        LuneGlassButton(
-                            text = "Change server",
-                            onClick = onSwitchServer,
+                        Text(
+                            text = "Scan with your phone",
+                            color = colors.inkSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
                         )
                     }
-                }
 
-                // QR Code container
-                val pairUrl = pairing?.userCode?.let { "$pairingOrigin/pair?code=$it" }
-                val qrBitmap = remember(pairUrl) { pairUrl?.let { QrCodeGenerator.generate(it, 320) } }
-                Box(
-                    modifier = Modifier
-                        .size(220.dp)
-                        .clip(RoundedCornerShape(LuneRadius.md))
-                        .background(Color.White)
-                        .padding(14.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (qrBitmap != null) {
-                        Image(
-                            bitmap = qrBitmap.asImageBitmap(),
-                            contentDescription = "Pairing QR code",
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Text(
-                            text = "QR",
-                            color = Color(0xFF09090B),
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                    // Right column: Verification URL, huge tabular code, live status & actions
+                    Column(
+                        modifier = Modifier.width(440.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Pair this TV",
+                                color = colors.inkStrong,
+                                style = LuneFont.onboardingTitle,
+                            )
+                            Text(
+                                text = "Visit this address and enter the code:",
+                                color = colors.inkSecondary,
+                                style = LuneFont.body,
+                            )
+                            Text(
+                                text = displayHostUrl,
+                                color = colors.ink,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        if (friendlyNotice != null) {
+                            Text(text = friendlyNotice, color = colors.inkSecondary, fontSize = 13.sp)
+                        }
+
+                        val code = pairing?.userCode
+                        val isExpired = errorMessage != null || (code != null && remainingSec <= 0)
+                        if (code != null && !isExpired) {
+                            Text(
+                                text = code,
+                                color = colors.inkStrong,
+                                style = LuneFont.pairingCode,
+                            )
+                            val mins = remainingSec / 60
+                            val secs = remainingSec % 60
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                // Live Blue Rule: only the active approval wait pulses Lunar Blue.
+                                LuneStatusDot(label = "Waiting for approval…", tone = LuneStatusTone.LIVE)
+                                Text("·", color = colors.inkMuted, style = LuneFont.cardSubtitle)
+                                Text(
+                                    text = "Expires in %d:%02d".format(mins, secs),
+                                    color = colors.inkSecondary,
+                                    style = LuneFont.cardSubtitle,
+                                )
+                            }
+                        } else if (isStarting) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    color = colors.ink,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Text("Generating code…", color = colors.inkSecondary, fontSize = 15.sp)
+                            }
+                        } else {
+                            Text(
+                                text = "---- ----",
+                                color = colors.inkMuted,
+                                style = LuneFont.pairingCode,
+                            )
+                            if (code != null && remainingSec <= 0 && errorMessage == null) {
+                                Text(
+                                    text = "Code expired. Generate a new code to pair.",
+                                    color = colors.warning,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+
+                        if (errorMessage != null) {
+                            Text(text = errorMessage!!, color = colors.danger, fontSize = 13.sp)
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        // Natural-width single-line pills that wrap cleanly when needed (`lune-apple` #49).
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (code == null || isExpired) {
+                                LunePrimaryButton(
+                                    text = if (isStarting) "Generating…" else "New code",
+                                    enabled = !isStarting,
+                                    onClick = { reloadNonce++ },
+                                )
+                            }
+                            LuneGlassButton(
+                                text = "Sign in with password",
+                                onClick = onSwitchToPassword,
+                            )
+                            LuneGlassButton(
+                                text = "Switch server",
+                                onClick = onSwitchServer,
+                            )
+                        }
                     }
                 }
             }

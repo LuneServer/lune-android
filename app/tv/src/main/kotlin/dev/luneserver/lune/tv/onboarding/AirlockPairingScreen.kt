@@ -64,6 +64,7 @@ import dev.luneserver.lune.core.ui.components.LuneSurfaceCard
 import dev.luneserver.lune.core.ui.tokens.LuneFont
 import dev.luneserver.lune.core.ui.tokens.LuneRadius
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
+import dev.luneserver.lune.tv.common.tvTextFieldDpadEscape
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -114,19 +115,23 @@ fun AirlockPairingScreen(
 
     OnboardingCard {
         LuneLockup(markSize = 28.dp)
-        Text(text = "Enter pairing code", color = colors.inkStrong, style = LuneFont.onboardingTitle)
+        Text(
+            text = if (deviceRemoved) "Pair this TV again" else "Enter pairing code",
+            color = colors.inkStrong,
+            style = LuneFont.onboardingTitle,
+        )
         if (deviceRemoved) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
                 Icon(Icons.Filled.Info, contentDescription = null, tint = colors.warning, modifier = Modifier.size(16.dp))
                 Text(
-                    text = "This TV was removed from $host, or hasn’t been used for a long time. Enter a new code to reconnect.",
+                    text = "The server no longer recognises this TV. It may have been removed, or not used for a long time.",
                     color = colors.warning,
                     fontSize = 13.sp,
                 )
             }
         }
         Text(
-            text = "On your phone, open Lune → Pair a device to get a code for $host.",
+            text = "On your phone, open Lune → Pair a device to get a code.",
             color = colors.inkSecondary,
             style = LuneFont.body,
         )
@@ -173,6 +178,7 @@ fun AirlockPairingScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(codeFocus)
+                    .tvTextFieldDpadEscape()
                     .onFocusChanged { fieldFocused = it.isFocused },
             )
         }
@@ -197,7 +203,7 @@ fun AirlockPairingScreen(
             }
         }
         Text(
-            text = "At home on the same Wi-Fi? You can also use your server’s local address, like http://192.168.1.10:5863.",
+            text = "Letters and numbers only — case, spaces and dashes don't matter. Each code works once and lasts 10 minutes.",
             color = colors.inkMuted,
             fontSize = 12.sp,
         )
@@ -243,16 +249,10 @@ fun AirlockApprovalScreen(
         if (errorMessage == null) {
             LuneStatusDot(label = "Waiting for approval…", tone = LuneStatusTone.LIVE)
         }
-        val name = deviceLabel.ifBlank { "This TV" }
         Text(
-            text = "$name is paired with $host. Lune will continue on its own as soon as it’s approved, so you can leave this screen on.",
+            text = "They've been told about it. Once they approve, this screen carries on by itself — there's nothing else to type.",
             color = colors.inkSecondary,
             style = LuneFont.body,
-        )
-        Text(
-            text = "Server owner: approve it in Lune → Console → Network.",
-            color = colors.inkMuted,
-            fontSize = 13.sp,
         )
         if (errorMessage != null) {
             Text(text = errorMessage!!, color = colors.danger, fontSize = 13.sp)
@@ -266,7 +266,7 @@ fun AirlockApprovalScreen(
                 text = "Use a different code",
                 onClick = { scope.launch { authSession.restartAirlockPairing() } },
             )
-            LuneGlassButton(text = "Change server", onClick = onChangeServer)
+            LuneGlassButton(text = "Use a different server", onClick = onChangeServer)
         }
     }
 }

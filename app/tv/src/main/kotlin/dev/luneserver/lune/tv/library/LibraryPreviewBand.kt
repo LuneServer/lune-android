@@ -160,7 +160,7 @@ internal fun LibraryPreviewBand(
                                         modifier = Modifier.height(13.dp),
                                     )
                                     Text(
-                                        text = "Play/Pause to play · Select for details",
+                                        text = "Press Play/Pause to play, or Select for details",
                                         color = colors.inkSecondary,
                                         style = LuneFont.cardSubtitle,
                                     )

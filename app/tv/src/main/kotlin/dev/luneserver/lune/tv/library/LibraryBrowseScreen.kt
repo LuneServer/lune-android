@@ -383,7 +383,7 @@ fun LibraryBrowseScreen(
                 if (!isSeriesLibrary) {
                     item {
                         LuneGlassButton(
-                            text = "Favorites",
+                            text = "Favourites",
                             active = favoritesOnly,
                             onClick = { favoritesOnly = !favoritesOnly },
                         )

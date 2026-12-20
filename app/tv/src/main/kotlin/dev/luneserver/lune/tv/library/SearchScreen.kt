@@ -54,6 +54,7 @@ import dev.luneserver.lune.core.ui.tokens.LuneFont
 import dev.luneserver.lune.core.ui.tokens.LuneRadius
 import dev.luneserver.lune.core.ui.tokens.LuneSpacing
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
+import dev.luneserver.lune.tv.common.tvTextFieldDpadEscape
 import dev.luneserver.lune.tv.navigation.AppDestination
 import dev.luneserver.lune.tv.navigation.AppRouter
 import kotlinx.coroutines.delay
@@ -155,6 +156,7 @@ fun SearchScreen(
                     cursorBrush = SolidColor(colors.tone),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .tvTextFieldDpadEscape()
                         .onFocusChanged { searchFocused = it.isFocused },
                 )
             }

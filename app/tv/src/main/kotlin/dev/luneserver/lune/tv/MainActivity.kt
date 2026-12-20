@@ -112,6 +112,7 @@ private fun LuneTvRoot(container: AppContainer) {
                             authSession = container.authSession,
                             serverUrl = state.serverUrl,
                             onBackToPairing = { usePassword = false },
+                            onSwitchServer = { container.authSession.switchServer() },
                         )
                     } else {
                         DevicePairingScreen(
