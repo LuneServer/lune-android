@@ -1443,6 +1443,7 @@ fun LunePlayerScreen(
                         LuneArtworkImage(
                             pathOrUrl = upNextEp.backdropUrl ?: upNextEp.posterUrl,
                             contentDescription = upNextEp.title,
+                            targetWidth = 380.dp,
                             showWatermarkFallback = false,
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)

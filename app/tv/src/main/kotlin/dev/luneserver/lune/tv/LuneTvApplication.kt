@@ -44,6 +44,7 @@ class AppContainer(context: Context) {
     val imageLoader: ImageLoader = buildLuneImageLoader(context, client)
     val artworkContext = LuneArtworkContext(
         resolveUrl = { client.resolveUrl(it) },
+        resolveArtworkUrl = { pathOrUrl, widthBucket -> client.resolveArtworkUrl(pathOrUrl, widthBucket) },
         imageLoader = imageLoader,
     )
 

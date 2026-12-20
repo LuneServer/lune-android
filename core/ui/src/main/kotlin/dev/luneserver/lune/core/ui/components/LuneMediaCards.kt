@@ -148,6 +148,7 @@ fun LunePosterCard(
                 LuneArtworkImage(
                     pathOrUrl = posterUrl,
                     contentDescription = title,
+                    targetWidth = width,
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (enabledBadges.isNotEmpty() && badgeData != null) {
@@ -273,6 +274,7 @@ fun LuneBackdropCard(
                 LuneArtworkImage(
                     pathOrUrl = imageUrl,
                     contentDescription = title,
+                    targetWidth = width,
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (!badgeText.isNullOrBlank()) {
@@ -363,6 +365,7 @@ fun LunePersonPortrait(
                     LuneArtworkImage(
                         pathOrUrl = photoUrl,
                         contentDescription = name,
+                        targetWidth = 88.dp,
                         showWatermarkFallback = false,
                         modifier = Modifier
                             .fillMaxSize()

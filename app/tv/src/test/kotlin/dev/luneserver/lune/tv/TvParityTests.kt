@@ -114,4 +114,15 @@ class TvParityTests {
         assertTrue(separate.take(10).none { it.isNextUp })
         assertTrue(separate.drop(10).all { it.isNextUp })
     }
+
+    @Test
+    fun watchNextArtworkCacheFilenameIncludesWidthBucket() {
+        val path = "/api/v1/items/abc/artwork/backdrop?v=123"
+        val file720 = WatchNextSync.artworkCacheFilename(path, 720)
+        val file1280 = WatchNextSync.artworkCacheFilename(path, 1280)
+        val safeName = Regex("^[a-f0-9]{16,64}\\.jpg$")
+        assertTrue(safeName.matches(file720))
+        assertTrue(safeName.matches(file1280))
+        assertTrue(file720 != file1280)
+    }
 }

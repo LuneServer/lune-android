@@ -62,6 +62,7 @@ fun ProfileAvatar(
             LuneArtworkImage(
                 pathOrUrl = avatarUrl,
                 contentDescription = null,
+                targetWidth = size,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
                 alignment = androidx.compose.ui.Alignment.Center,

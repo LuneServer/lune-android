@@ -61,6 +61,7 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -471,12 +472,14 @@ private fun RequestDiscoverSheet(
     val libraryDestination = RequestsFormat.libraryDestination(item)
 
     FullScreenSheet(onDismiss = onDismiss) {
+        val backdropWidth = LocalConfiguration.current.screenWidthDp.dp
         Box(modifier = Modifier.fillMaxSize().background(colors.canvas)) {
             val backdrop = item.backdropUrl ?: item.posterUrl
             if (backdrop != null) {
                 LuneArtworkImage(
                     pathOrUrl = backdrop,
                     contentDescription = null,
+                    targetWidth = backdropWidth,
                     modifier = Modifier.fillMaxSize().alpha(0.35f),
                     showWatermarkFallback = false,
                 )
@@ -492,6 +495,7 @@ private fun RequestDiscoverSheet(
                 LuneArtworkImage(
                     pathOrUrl = item.posterUrl,
                     contentDescription = item.title,
+                    targetWidth = 150.dp,
                     modifier = Modifier
                         .width(150.dp)
                         .height(225.dp)
@@ -642,6 +646,7 @@ private fun ExistingRequestSheet(
                 LuneArtworkImage(
                     pathOrUrl = request.posterUrl,
                     contentDescription = request.title,
+                    targetWidth = 140.dp,
                     modifier = Modifier
                         .width(140.dp)
                         .height(210.dp)
