@@ -378,7 +378,7 @@ fun WatchTogetherPanel(
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("ROOM CODE", color = colors.inkSecondary, style = LuneFont.pill)
+                    Text("Room code", color = colors.inkSecondary, style = LuneFont.meta)
                     Text(TogetherCode.format(room.code), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
                     Text(
                         if (room.locked) {
@@ -548,12 +548,12 @@ fun WatchTogetherPanel(
 
 @Composable
 private fun SectionHeader(title: String) {
-    Text(title.uppercase(), color = LuneThemeTokens.colors.inkSecondary, style = LuneFont.pill, modifier = Modifier.padding(top = 6.dp))
+    Text(title, color = LuneThemeTokens.colors.inkSecondary, style = LuneFont.meta, modifier = Modifier.padding(top = 6.dp))
 }
 
 @Composable
 private fun SubHeader(title: String) {
-    Text(title.uppercase(), color = LuneThemeTokens.colors.inkMuted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+    Text(title, color = LuneThemeTokens.colors.inkMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
 }
 
 @Composable

@@ -87,15 +87,23 @@ import dev.luneserver.lune.core.network.models.MediaItemDetailDTO
 import dev.luneserver.lune.core.network.models.MediaItemSummaryDTO
 import dev.luneserver.lune.core.network.models.PlaybackPlan
 import dev.luneserver.lune.core.network.models.SubtitleStyle
+import dev.luneserver.lune.core.network.playback.AutoQuality
 import dev.luneserver.lune.core.network.playback.AutoSkipPolicy
+import dev.luneserver.lune.core.network.playback.NetworkProbeCache
+import dev.luneserver.lune.core.network.playback.QualityPreset
+import dev.luneserver.lune.core.network.playback.QualitySelection
 import dev.luneserver.lune.core.network.playback.SkipSegmentTracker
 import dev.luneserver.lune.core.network.playback.SkipState
+import dev.luneserver.lune.core.network.playback.StallTracker
 import dev.luneserver.lune.core.network.playback.UpNextPhase
 import dev.luneserver.lune.core.network.playback.UpNextTiming
 import dev.luneserver.lune.core.ui.components.LuneArtworkImage
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
 import dev.luneserver.lune.core.ui.components.LuneIconButton
+import dev.luneserver.lune.core.ui.components.LuneMetaLine
 import dev.luneserver.lune.core.ui.components.LunePrimaryButton
+import dev.luneserver.lune.core.ui.components.LuneStatusDot
+import dev.luneserver.lune.core.ui.components.LuneStatusTone
 import dev.luneserver.lune.core.ui.format.LuneFormat
 import dev.luneserver.lune.core.ui.tokens.LuneFont
 import dev.luneserver.lune.core.ui.tokens.LuneRadius
@@ -136,7 +144,16 @@ fun LunePlayerScreen(
         var nextEpisode by remember(launchRequest.itemId) { mutableStateOf<MediaItemSummaryDTO?>(null) }
         var errorMessage by remember(launchRequest.itemId) { mutableStateOf<String?>(null) }
 
-        var selectedBitrate by remember(launchRequest.itemId) { mutableStateOf<Long?>(null) }
+        var qualitySelection by remember(launchRequest.itemId) { mutableStateOf<QualitySelection>(QualitySelection.Auto) }
+        var autoPreset by remember(launchRequest.itemId) { mutableStateOf<QualityPreset?>(null) }
+        var autoReason by remember(launchRequest.itemId) { mutableStateOf("auto") }
+        var qualityNotice by remember(launchRequest.itemId) { mutableStateOf<String?>(null) }
+        val stallTracker = remember(launchRequest.itemId) { StallTracker() }
+        var stepDownInFlight by remember(launchRequest.itemId) { mutableStateOf(false) }
+        var pendingStepDown by remember(launchRequest.itemId) { mutableStateOf(false) }
+        var seekGen by remember(launchRequest.itemId) { mutableIntStateOf(0) }
+        var showPauseSynopsis by remember(launchRequest.itemId) { mutableStateOf(false) }
+
         var selectedAudioIdx by remember(launchRequest.itemId) { mutableStateOf(launchRequest.audioStreamIndex) }
         var selectedSubtitleId by remember(launchRequest.itemId) { mutableStateOf(launchRequest.subtitleId) }
         var subtitleStyle by remember { mutableStateOf(prefs?.effectiveSubtitleStyle ?: SubtitleStyle.Default) }
@@ -216,11 +233,22 @@ fun LunePlayerScreen(
             val listener = object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
+                    if (!playing) {
+                        stallTracker.endStall()
+                    }
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     togetherSync.notePlaybackState(playbackState)
                     isBuffering = playbackState == Player.STATE_BUFFERING
+                    if (playbackState == Player.STATE_BUFFERING) {
+                        val paused = !exoPlayer.playWhenReady
+                        if (stallTracker.onStall(System.currentTimeMillis(), paused)) {
+                            pendingStepDown = true
+                        }
+                    } else if (playbackState == Player.STATE_READY) {
+                        stallTracker.endStall()
+                    }
                     if (playbackState == Player.STATE_ENDED) {
                         hasEnded = true
                     }
@@ -253,8 +281,16 @@ fun LunePlayerScreen(
             }
         }
 
-        // Negotiate playback & load stream
-        LaunchedEffect(launchRequest.itemId, selectedBitrate, selectedAudioIdx, reloadNonce) {
+        // Clear transient quality step-down notice after 4s
+        LaunchedEffect(qualityNotice) {
+            if (qualityNotice != null) {
+                delay(4_000L)
+                qualityNotice = null
+            }
+        }
+
+        // Negotiate playback & load stream (supports Auto start probe, manual rungs, and step-down)
+        LaunchedEffect(launchRequest.itemId, qualitySelection, autoPreset, selectedAudioIdx, reloadNonce) {
             errorMessage = null
             isBuffering = true
             hasEnded = false
@@ -266,16 +302,86 @@ fun LunePlayerScreen(
                     nextEpisode = runCatching { authSession.client.nextEpisode(launchRequest.itemId) }.getOrNull()
                 }
 
-                val explicitStart = if (reloadNonce > 0) exoPlayer.currentPosition else launchRequest.startPositionMs
+                val srcW = loadedDetail.videoWidth ?: 0
+                val srcH = loadedDetail.videoHeight ?: 0
+                val srcBitrate = loadedDetail.bitrate.takeIf { it > 0L }
+                val availablePresets = AutoQuality.presetsForSource(srcW, srcH)
+
+                // On initial Auto load (no step-down preset chosen yet), probe LAN vs remote.
+                var effectiveAutoPreset = autoPreset
+                if (qualitySelection is QualitySelection.Auto && effectiveAutoPreset == null && reloadNonce == 0) {
+                    val probe = authSession.client.playbackProbe()
+                    if (probe != null && probe.remote) {
+                        effectiveAutoPreset = AutoQuality.pickStartPreset(availablePresets, probe.throughputBps, srcBitrate)
+                        if (effectiveAutoPreset != null) {
+                            autoPreset = effectiveAutoPreset
+                            autoReason = "auto"
+                        }
+                    }
+                }
+
+                val previousPlan = plan
+                val seekGenAtStart = seekGen
+                val explicitStart = if (reloadNonce > 0 || previousPlan != null) {
+                    exoPlayer.currentPosition.takeIf { it > 0L } ?: launchRequest.startPositionMs
+                } else {
+                    launchRequest.startPositionMs
+                }
+
+                val (reqBitrate, reqWidth, reqHeight, reqForce, reqReason) = when (val sel = qualitySelection) {
+                    QualitySelection.Auto -> {
+                        val p = effectiveAutoPreset
+                        if (p?.maxBitrate != null) {
+                            QualityNegotiationArgs(p.maxBitrate, p.width ?: 3840, p.height ?: 2160, null, autoReason)
+                        } else {
+                            QualityNegotiationArgs(null, 3840, 2160, null, null)
+                        }
+                    }
+                    is QualitySelection.Manual -> {
+                        val p = sel.preset
+                        if (AutoQuality.presetMeansOriginal(p, srcBitrate, srcH)) {
+                            QualityNegotiationArgs(null, 3840, 2160, null, null)
+                        } else {
+                            QualityNegotiationArgs(p.maxBitrate, p.width ?: 3840, p.height ?: 2160, true, null)
+                        }
+                    }
+                }
+
                 val caps = AndroidTvCapabilities.probe(
                     context = context,
                     audioStreamIndex = selectedAudioIdx,
                     startPositionMs = explicitStart,
-                    maxBitrate = selectedBitrate,
-                    forceTranscode = if (selectedBitrate != null) true else null,
+                    maxBitrate = reqBitrate,
+                    maxWidth = reqWidth,
+                    maxHeight = reqHeight,
+                    forceTranscode = reqForce,
+                    qualityReason = reqReason,
                 )
-                val negotiated = authSession.client.negotiatePlayback(launchRequest.itemId, caps)
+                var negotiated = authSession.client.negotiatePlayback(launchRequest.itemId, caps)
+
+                // If the viewer sought while an auto step-down was in flight, renegotiate at the new position (`lune` #123).
+                if (reqReason == "auto_step_down") {
+                    val restartMs = AutoQuality.stepDownRestartMs(seekGenAtStart, seekGen, exoPlayer.currentPosition)
+                    if (restartMs != null) {
+                        negotiated = authSession.client.negotiatePlayback(
+                            launchRequest.itemId,
+                            caps.copy(startPositionMs = restartMs),
+                        )
+                    }
+                    if (previousPlan != null && AutoQuality.planIsLower(
+                            nextLimitBitrate = negotiated.limitBitrate,
+                            nextLimitedBy = negotiated.limitedBy,
+                            currentLimitBitrate = previousPlan.limitBitrate,
+                            sourceBitrate = srcBitrate,
+                        )
+                    ) {
+                        qualityNotice = "Lowered quality to ${AutoQuality.describeCurrentQuality(negotiated, srcH)}"
+                    }
+                    stepDownInFlight = false
+                }
+
                 plan = negotiated
+                stallTracker.reset(System.currentTimeMillis())
                 durationMs = negotiated.durationMs.takeIf { it > 0 } ?: loadedDetail.durationMs
                 skipTracker.reset(negotiated.segments)
 
@@ -350,6 +456,8 @@ fun LunePlayerScreen(
         fun userSeek(targetMs: Long) {
             if (togetherSync.isActive && !togetherSync.mayControl()) return
             val clamped = targetMs.coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+            seekGen++
+            stallTracker.reset(System.currentTimeMillis())
             exoPlayer.seekTo(clamped)
             togetherSync.noteLocalSeek(clamped / 1000.0)
         }
@@ -398,8 +506,30 @@ fun LunePlayerScreen(
                     }
                 }
 
-                // Periodic progress sync every 10s
+                // Smart remote quality: step down one rung on persistent stall while playing in Auto mode (`lune` #123).
                 val now = System.currentTimeMillis()
+                val paused = !exoPlayer.playWhenReady
+                if (qualitySelection is QualitySelection.Auto &&
+                    !stepDownInFlight &&
+                    activePlan.transcodeEnabled &&
+                    activePlan.canTranscode &&
+                    !paused &&
+                    (pendingStepDown || stallTracker.longStallDue(now, paused = false))
+                ) {
+                    pendingStepDown = false
+                    val d = detail
+                    val avail = AutoQuality.presetsForSource(d?.videoWidth ?: 0, d?.videoHeight ?: 0)
+                    val lower = AutoQuality.nextLowerPreset(avail, activePlan, d?.bitrate?.takeIf { it > 0L })
+                    if (lower != null) {
+                        stepDownInFlight = true
+                        NetworkProbeCache.clear()
+                        autoReason = "auto_step_down"
+                        autoPreset = lower
+                        reloadNonce++
+                    }
+                }
+
+                // Periodic progress sync every 10s
                 if (now - lastSyncTime >= 10_000L && isPlaying) {
                     lastSyncTime = now
                     runCatching {
@@ -489,16 +619,21 @@ fun LunePlayerScreen(
             buildList {
                 LuneFormat.formatResolution(detail?.videoWidth, detail?.videoHeight)?.let { add(it) }
                 LuneFormat.formatHdr(detail?.videoHdr)?.let { add(it) }
-                val activeChannels = plan?.audioTracks?.firstOrNull { it.index == effectiveAudioIdx }?.channels
-                    ?: detail?.audioChannels
-                if (activeChannels != null && activeChannels > 2) {
-                    LuneFormat.formatChannels(activeChannels)?.let { add(it) }
+                val activeTrack = plan?.audioTracks?.firstOrNull { it.index == effectiveAudioIdx }
+                if (activeTrack?.isAtmos == true) {
+                    add("Atmos")
+                } else {
+                    val activeChannels = activeTrack?.channels ?: detail?.audioChannels
+                    if (activeChannels != null && activeChannels > 2) {
+                        LuneFormat.formatChannels(activeChannels)?.let { add(it) }
+                    }
                 }
                 if (subtitlesActive) add("CC")
             }
         }
 
         fun revealHud() {
+            showPauseSynopsis = false
             hudVisible = true
             hudInteractionNonce++
         }
@@ -548,10 +683,47 @@ fun LunePlayerScreen(
             }
         }
 
-        // Pausing reveals and holds the HUD (matching lune-apple).
+        // Pausing reveals the HUD, then settles into the quiet pause synopsis after 4s idle (`lune-apple` PR #46).
         LaunchedEffect(isPlaying, isInTogetherLobby, upNextPhase, upNextDismissed) {
-            if (!isPlaying && !isInTogetherLobby && (upNextPhase == null || upNextDismissed)) {
+            if (isPlaying) {
+                showPauseSynopsis = false
+            } else if (!isInTogetherLobby && (upNextPhase == null || upNextDismissed)) {
                 hudVisible = true
+            }
+        }
+
+        LaunchedEffect(
+            isPlaying,
+            hudVisible,
+            activeDrawerTab,
+            activeMenu,
+            showTogetherPanel,
+            isInTogetherLobby,
+            upNextPhase,
+            upNextDismissed,
+            skipState.segment?.id,
+            scrubTargetMs,
+            hudInteractionNonce,
+        ) {
+            val eligibleForPauseSynopsis = !isPlaying &&
+                !isBuffering &&
+                errorMessage == null &&
+                activeDrawerTab == null &&
+                activeMenu == null &&
+                !showTogetherPanel &&
+                !isInTogetherLobby &&
+                (upNextPhase == null || upNextDismissed) &&
+                skipState.segment == null &&
+                scrubTargetMs == null &&
+                detail != null
+            if (!eligibleForPauseSynopsis) {
+                showPauseSynopsis = false
+                return@LaunchedEffect
+            }
+            if (hudVisible) {
+                delay(4_000L)
+                hudVisible = false
+                showPauseSynopsis = true
             }
         }
 
@@ -603,6 +775,10 @@ fun LunePlayerScreen(
                     skipTracker.markHandled(activeSeg)
                 }
                 activeDrawerTab != null -> activeDrawerTab = null
+                showPauseSynopsis -> {
+                    showPauseSynopsis = false
+                    hudVisible = true
+                }
                 hudVisible -> hudVisible = false
                 else -> onDismiss()
             }
@@ -623,6 +799,15 @@ fun LunePlayerScreen(
                         return@onPreviewKeyEvent false
                     }
                     val keyCode = ev.nativeKeyEvent.keyCode
+                    // Dismiss quiet pause synopsis on any key; Play/Pause also resumes.
+                    if (showPauseSynopsis) {
+                        showPauseSynopsis = false
+                        if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_SPACE) {
+                            togglePlayPause()
+                        }
+                        revealHud()
+                        return@onPreviewKeyEvent true
+                    }
                     val isLeft = keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_MEDIA_REWIND
                     val isRight = keyCode == KeyEvent.KEYCODE_DPAD_RIGHT || keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD
                     // Scrub with the HUD hidden, on the focused timeline, or while a scrub is pending.
@@ -790,6 +975,37 @@ fun LunePlayerScreen(
                 }
             }
 
+            // ── Quiet Pause Synopsis (`lune-apple` PR #46) ───────────────────
+            AnimatedVisibility(
+                visible = showPauseSynopsis && !hudVisible && detail != null,
+                enter = fadeIn(tween(260)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                detail?.let { PlayerPauseSynopsisOverlay(detail = it) }
+            }
+
+            // ── Quality Auto Step-Down Notice ────────────────────────────────
+            AnimatedVisibility(
+                visible = qualityNotice != null && !isInTogetherLobby,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 28.dp, end = 40.dp),
+            ) {
+                qualityNotice?.let { msg ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(LuneRadius.pill))
+                            .background(colors.scrimInk.copy(alpha = 0.78f))
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                    ) {
+                        Text(text = msg, color = colors.onMedia, style = LuneFont.cardSubtitle)
+                    }
+                }
+            }
+
             // ── Main Apple-Matched Cinema Transport HUD ──────────────────────
             AnimatedVisibility(
                 visible = hudVisible && (upNextPhase == null || upNextDismissed) && !isInTogetherLobby,
@@ -810,7 +1026,7 @@ fun LunePlayerScreen(
                 )
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // Subtle cinema edge scrims so HUD text stays legible over bright frames
+                    // Subtle Scrim Ink edge scrims so HUD text stays legible over bright frames
                     Column(modifier = Modifier.fillMaxSize()) {
                         Box(
                             modifier = Modifier
@@ -818,7 +1034,7 @@ fun LunePlayerScreen(
                                 .height(90.dp)
                                 .background(
                                     Brush.verticalGradient(
-                                        0.0f to Color.Black.copy(alpha = 0.60f),
+                                        0.0f to colors.scrimInk.copy(alpha = 0.60f),
                                         1.0f to Color.Transparent,
                                     )
                                 ),
@@ -831,7 +1047,7 @@ fun LunePlayerScreen(
                                 .background(
                                     Brush.verticalGradient(
                                         0.0f to Color.Transparent,
-                                        1.0f to Color.Black.copy(alpha = if (showInfoPanel) 0.92f else 0.84f),
+                                        1.0f to colors.scrimInk.copy(alpha = if (showInfoPanel) 0.92f else 0.84f),
                                     )
                                 ),
                         )
@@ -865,21 +1081,15 @@ fun LunePlayerScreen(
                                 val d = detail
                                 if (d != null && d.kind == "episode" && !d.seriesTitle.isNullOrBlank()) {
                                     val code = LuneFormat.episodeCode(d.seasonNumber, d.episodeNumber, d.absoluteEpisodeNumber)
-                                    val eyebrow = listOfNotNull(code, d.seriesTitle).joinToString(" · ").uppercase()
-                                    Text(
-                                        text = eyebrow,
-                                        color = colors.accent.copy(alpha = 0.70f),
-                                        style = LuneFont.pill.copy(letterSpacing = 1.0.sp),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                    LuneMetaLine(
+                                        parts = listOf(code, d.seriesTitle),
+                                        onArtwork = true,
                                     )
                                 }
                                 Text(
                                     text = d?.title.orEmpty(),
-                                    color = colors.ink,
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = (-0.3).sp,
+                                    color = colors.onMedia,
+                                    style = LuneFont.overlayTitle,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -906,9 +1116,11 @@ fun LunePlayerScreen(
                                 if (activeSeg != null) {
                                     val label = skipState.countdownRemaining?.let { activeSeg.countdownLabel(it) }
                                         ?: activeSeg.skipLabel
-                                    LuneGlassButton(
+                                    // One White Pill rule: Skip is the primary action in its moment.
+                                    LunePrimaryButton(
                                         text = label,
                                         icon = Icons.Filled.SkipNext,
+                                        onArtwork = true,
                                         onClick = { performSkipSegment(activeSeg) },
                                     )
                                 }
@@ -916,8 +1128,16 @@ fun LunePlayerScreen(
                                 if (activeTogether != null) {
                                     LuneGlassButton(
                                         text = "Together · ${togetherRoom?.members?.size ?: 1}",
-                                        icon = Icons.Filled.Groups,
+                                        leading = {
+                                            LuneStatusDot(
+                                                label = "",
+                                                tone = LuneStatusTone.LIVE,
+                                                dotSize = 7.dp,
+                                                onArtwork = true,
+                                            )
+                                        },
                                         active = showTogetherPanel,
+                                        onArtwork = true,
                                         onClick = {
                                             togetherPanelFocusInvite = false
                                             activeDrawerTab = null
@@ -1199,67 +1419,68 @@ fun LunePlayerScreen(
             // ── Up Next Credits Overlay ──────────────────────────────────────
             val upNextEp = nextEpisode
             if (upNextPhase != null && !upNextDismissed && upNextEp != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFF09090B).copy(alpha = 0.86f))
-                        .padding(48.dp),
-                ) {
-                    LuneArtworkImage(
-                        pathOrUrl = upNextEp.backdropUrl ?: upNextEp.posterUrl,
-                        contentDescription = upNextEp.title,
-                        showWatermarkFallback = false,
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .width(380.dp)
-                            .height(214.dp)
-                            .clip(RoundedCornerShape(LuneRadius.lg)),
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .width(440.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .fillMaxSize()
+                            .background(colors.scrimInk.copy(alpha = 0.88f))
+                            .padding(48.dp),
                     ) {
-                        Text("UP NEXT", color = colors.accent.copy(alpha = 0.7f), style = LuneFont.pill)
-                        Text(
-                            text = upNextEp.seriesTitle ?: upNextEp.title,
-                            color = colors.accent,
-                            style = LuneFont.heroTitle,
-                            maxLines = 2,
+                        LuneArtworkImage(
+                            pathOrUrl = upNextEp.backdropUrl ?: upNextEp.posterUrl,
+                            contentDescription = upNextEp.title,
+                            showWatermarkFallback = false,
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .width(380.dp)
+                                .height(214.dp)
+                                .clip(RoundedCornerShape(LuneRadius.lg)),
                         )
-                        Text(
-                            text = LuneFormat.episodeSubtitle(upNextEp),
-                            color = colors.inkSecondary,
-                            style = LuneFont.sectionTitle,
-                        )
-                        if (!upNextEp.overview.isNullOrBlank()) {
+
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .width(440.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            LuneMetaLine(
+                                reason = "Up next",
+                                parts = listOf(LuneFormat.episodeSubtitle(upNextEp)),
+                                onArtwork = true,
+                            )
                             Text(
-                                text = upNextEp.overview!!,
-                                color = colors.inkSecondary,
-                                style = LuneFont.body,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
+                                text = upNextEp.seriesTitle ?: upNextEp.title,
+                                color = colors.onMedia,
+                                style = LuneFont.heroTitle,
+                                maxLines = 2,
                             )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            LunePrimaryButton(
-                                text = "Play Next in ${upNextCountdown ?: 0}",
-                                icon = Icons.Filled.PlayArrow,
-                                onClick = { playNextEpisode(upNextEp) },
-                            )
-                            LuneGlassButton(
-                                text = "Watch Credits",
-                                onClick = {
-                                    upNextDismissed = true
-                                    skipState.segment?.let { skipTracker.markHandled(it) }
-                                },
-                            )
+                            if (!upNextEp.overview.isNullOrBlank()) {
+                                Text(
+                                    text = upNextEp.overview!!,
+                                    color = colors.onMedia.copy(alpha = 0.78f),
+                                    style = LuneFont.body,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                LunePrimaryButton(
+                                    text = "Play next in ${upNextCountdown ?: 0}",
+                                    icon = Icons.Filled.PlayArrow,
+                                    onArtwork = true,
+                                    onClick = { playNextEpisode(upNextEp) },
+                                )
+                                LuneGlassButton(
+                                    text = "Watch credits",
+                                    onArtwork = true,
+                                    onClick = {
+                                        upNextDismissed = true
+                                        skipState.segment?.let { skipTracker.markHandled(it) }
+                                    },
+                                )
+                            }
                         }
                     }
-                }
             }
             // ── Native Android TV Picker Sheets (Audio, Subtitles, Subtitle Style, Quality) ──
             when (activeMenu) {
@@ -1309,11 +1530,19 @@ fun LunePlayerScreen(
                 }
                 PlayerMenuSheet.QUALITY -> {
                     PlayerQualityPickerDialog(
-                        selectedBitrate = selectedBitrate,
+                        selection = qualitySelection,
                         plan = plan,
-                        onPick = { bitrate ->
-                            if (bitrate != selectedBitrate) {
-                                selectedBitrate = bitrate
+                        sourceWidth = detail?.videoWidth ?: 0,
+                        sourceHeight = detail?.videoHeight ?: 0,
+                        sourceBitrate = detail?.bitrate?.takeIf { it > 0L },
+                        onSelect = { next ->
+                            if (next != qualitySelection) {
+                                qualitySelection = next
+                                if (next is QualitySelection.Auto) {
+                                    NetworkProbeCache.clear()
+                                    autoPreset = null
+                                    autoReason = "auto"
+                                }
                                 reloadNonce++
                             }
                             revealHud()
@@ -1332,3 +1561,11 @@ fun LunePlayerScreen(
 
 /** How long the remote must be quiet before a scrub lands. */
 private const val SCRUB_COMMIT_DELAY_MS = 900L
+
+private data class QualityNegotiationArgs(
+    val maxBitrate: Long?,
+    val maxWidth: Int,
+    val maxHeight: Int,
+    val forceTranscode: Boolean?,
+    val qualityReason: String?,
+)

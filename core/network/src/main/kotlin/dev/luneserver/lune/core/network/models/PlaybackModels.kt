@@ -22,6 +22,7 @@ data class ClientCapabilities(
     @SerialName("start_position_ms") val startPositionMs: Long? = null,
     @SerialName("force_transcode") val forceTranscode: Boolean? = null,
     @SerialName("client_name") val clientName: String? = null,
+    @SerialName("quality_reason") val qualityReason: String? = null,
 )
 
 @Serializable
@@ -33,6 +34,7 @@ data class AudioTrackDTO(
     val channels: Int? = null,
     @SerialName("channel_layout") val channelLayout: String? = null,
     @SerialName("default") val isDefault: Boolean? = null,
+    @SerialName("is_atmos") val isAtmos: Boolean = false,
 )
 
 @Serializable
@@ -109,6 +111,9 @@ data class PlaybackPlan(
     @SerialName("video_copy") val videoCopy: Boolean = false,
     @SerialName("audio_copy") val audioCopy: Boolean = false,
     @SerialName("hw_accel") val hwAccel: String? = null,
+    @SerialName("target_video_codec") val targetVideoCodec: String? = null,
+    @SerialName("hdr_preserved") val hdrPreserved: Boolean = false,
+    @SerialName("hdr_tonemap") val hdrTonemap: String? = null,
     @SerialName("stream_url") val streamUrl: String,
     @SerialName("mime_type") val mimeType: String = "",
     @SerialName("audio_tracks") val audioTracks: List<AudioTrackDTO> = emptyList(),
@@ -123,6 +128,10 @@ data class PlaybackPlan(
     @SerialName("resume_position_ms") val resumePositionMs: Long = 0,
     @SerialName("duration_ms") val durationMs: Long = 0,
     @SerialName("expires_at") val expiresAt: String = "",
+    val remote: Boolean = false,
+    @SerialName("can_transcode") val canTranscode: Boolean = false,
+    @SerialName("limit_bitrate") val limitBitrate: Long? = null,
+    @SerialName("limited_by") val limitedBy: String? = null,
 ) {
     /** Skippable spans (container chapters + TheIntroDB/IntroDB), falling back to chapters on older servers. */
     val segments: List<SkipSegment>

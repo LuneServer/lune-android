@@ -18,7 +18,10 @@ object AndroidTvCapabilities {
         burnSubtitleStreamIndex: Int? = null,
         startPositionMs: Long? = null,
         maxBitrate: Long? = null,
+        maxWidth: Int = 3840,
+        maxHeight: Int = 2160,
         forceTranscode: Boolean? = null,
+        qualityReason: String? = null,
     ): ClientCapabilities {
         val codecs = runCatching { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos }
             .getOrDefault(emptyArray())
@@ -85,13 +88,14 @@ object AndroidTvCapabilities {
             supportsDoVi = supportsDoVi,
             maxAudioChannels = maxChannels,
             maxBitrate = maxBitrate,
-            maxWidth = 3840,
-            maxHeight = 2160,
+            maxWidth = maxWidth,
+            maxHeight = maxHeight,
             audioStreamIndex = audioStreamIndex,
             burnSubtitleStreamIndex = burnSubtitleStreamIndex,
             startPositionMs = startPositionMs,
             forceTranscode = forceTranscode,
             clientName = "${Build.MANUFACTURER} ${Build.MODEL} (Android TV)".trim(),
+            qualityReason = qualityReason,
         )
     }
 }

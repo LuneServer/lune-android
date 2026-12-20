@@ -63,6 +63,8 @@ import dev.luneserver.lune.core.network.models.MediaItemDetailDTO
 import dev.luneserver.lune.core.network.models.PlaybackPlan
 import dev.luneserver.lune.core.network.models.SubtitleStreamDTO
 import dev.luneserver.lune.core.network.models.SubtitleStyle
+import dev.luneserver.lune.core.network.playback.AutoQuality
+import dev.luneserver.lune.core.network.playback.QualitySelection
 import dev.luneserver.lune.core.ui.components.LuneArtworkImage
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
 import dev.luneserver.lune.core.ui.components.LunePillBadge
@@ -85,13 +87,6 @@ internal enum class PlayerMenuSheet {
     SUBTITLE_STYLE,
     QUALITY,
 }
-
-internal val PLAYER_QUALITY_PRESETS: List<Pair<Long?, String>> = listOf(
-    null to "Auto (Original)",
-    20_000_000L to "4K · 20 Mbps",
-    10_000_000L to "1080p · 10 Mbps",
-    4_000_000L to "720p · 4 Mbps",
-)
 
 /**
  * Borderless translucent capsule for transport bar content badges (`4K`, `HDR`, `5.1`, `CC`),
@@ -311,8 +306,8 @@ private fun PlayerChaptersTabContent(
                                 .background(
                                     Brush.verticalGradient(
                                         0.0f to Color.Transparent,
-                                        0.42f to Color.Black.copy(alpha = 0.32f),
-                                        1.0f to Color.Black.copy(alpha = 0.86f),
+                                        0.42f to colors.scrimInk.copy(alpha = 0.34f),
+                                        1.0f to colors.scrimInk.copy(alpha = 0.88f),
                                     )
                                 ),
                         )
@@ -484,7 +479,7 @@ private fun PlayerMediaInfoTabContent(
         verticalAlignment = Alignment.Top,
     ) {
         if (plan != null) {
-            MediaInfoCard(eyebrow = "PLAYBACK", modifier = Modifier.weight(1f)) {
+            MediaInfoCard(eyebrow = "Playback", modifier = Modifier.weight(1f)) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -516,7 +511,7 @@ private fun PlayerMediaInfoTabContent(
             }
         }
 
-        MediaInfoCard(eyebrow = "VIDEO", modifier = Modifier.weight(1f)) {
+        MediaInfoCard(eyebrow = "Video", modifier = Modifier.weight(1f)) {
             Text(
                 text = resolutionValue,
                 color = colors.ink,
@@ -529,7 +524,7 @@ private fun PlayerMediaInfoTabContent(
             MediaInfoSpecRow("Bitrate", LuneFormat.formatBitrate(detail.bitrate).ifEmpty { "—" })
         }
 
-        MediaInfoCard(eyebrow = "AUDIO & SUBTITLES", modifier = Modifier.weight(1f)) {
+        MediaInfoCard(eyebrow = "Audio & subtitles", modifier = Modifier.weight(1f)) {
             Text(
                 text = audioSummaryValue,
                 color = colors.ink,
@@ -569,8 +564,7 @@ private fun MediaInfoCard(
         Text(
             text = eyebrow,
             color = colors.inkSecondary,
-            style = LuneFont.pill,
-            letterSpacing = 1.0.sp,
+            style = LuneFont.meta,
             maxLines = 1,
         )
         content()
@@ -819,58 +813,121 @@ internal fun PlayerSubtitleStyleDialog(
 
 @Composable
 internal fun PlayerQualityPickerDialog(
-    selectedBitrate: Long?,
+    selection: QualitySelection,
     plan: PlaybackPlan?,
-    onPick: (Long?) -> Unit,
+    sourceWidth: Int,
+    sourceHeight: Int,
+    sourceBitrate: Long?,
+    onSelect: (QualitySelection) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = LuneThemeTokens.colors
-    val initialIndex = PLAYER_QUALITY_PRESETS.indexOfFirst { it.first == selectedBitrate }.coerceAtLeast(0)
+    val transcodingOff = plan != null && !plan.transcodeEnabled
+    val availablePresets = remember(sourceWidth, sourceHeight, transcodingOff) {
+        if (transcodingOff) listOf(AutoQuality.ORIGINAL_PRESET)
+        else AutoQuality.presetsForSource(sourceWidth, sourceHeight)
+    }
     val initialFocus = remember { FocusRequester() }
+    val currentDesc = remember(plan, sourceHeight) { AutoQuality.describeCurrentQuality(plan, sourceHeight) }
+    val serverLimitNote = remember(plan) { AutoQuality.serverLimitNote(plan) }
+
+    val selectedRowIndex = when {
+        transcodingOff -> 0
+        selection is QualitySelection.Auto -> 0
+        selection is QualitySelection.Manual -> {
+            val idx = availablePresets.indexOfFirst { it.id == selection.preset.id }
+            if (idx >= 0) idx + 1 else 0
+        }
+        else -> 0
+    }
 
     PlayerSheetDialog(title = "Quality", onDismiss = onDismiss) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        LazyColumn(
+            modifier = Modifier.heightIn(max = 340.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            PLAYER_QUALITY_PRESETS.forEachIndexed { idx, (bitrate, label) ->
-                val isSelected = selectedBitrate == bitrate
-                FormActionRow(
-                    title = label,
-                    onClick = {
-                        onDismiss()
-                        onPick(bitrate)
-                    },
-                    modifier = if (idx == initialIndex) Modifier.focusRequester(initialFocus) else Modifier,
-                    icon = if (isSelected) Icons.Filled.Check else null,
-                    iconTint = colors.accent,
-                )
+            if (transcodingOff) {
+                item(key = "original_only") {
+                    FormActionRow(
+                        title = AutoQuality.ORIGINAL_PRESET.label,
+                        subtitle = "Transcoding is off on this server",
+                        onClick = {
+                            onDismiss()
+                            onSelect(QualitySelection.Manual(AutoQuality.ORIGINAL_PRESET))
+                        },
+                        modifier = Modifier.focusRequester(initialFocus),
+                        icon = Icons.Filled.Check,
+                        iconTint = colors.accent,
+                    )
+                }
+            } else {
+                item(key = "quality_auto") {
+                    val isAuto = selection is QualitySelection.Auto
+                    FormActionRow(
+                        title = if (isAuto) "Auto ($currentDesc)" else "Auto",
+                        subtitle = if (isAuto) serverLimitNote else null,
+                        onClick = {
+                            onDismiss()
+                            onSelect(QualitySelection.Auto)
+                        },
+                        modifier = if (selectedRowIndex == 0) Modifier.focusRequester(initialFocus) else Modifier,
+                        icon = if (isAuto) Icons.Filled.Check else null,
+                        iconTint = colors.accent,
+                    )
+                }
+
+                items(availablePresets.size, key = { availablePresets[it].id }) { idx ->
+                    val preset = availablePresets[idx]
+                    val isSelected = selection is QualitySelection.Manual && selection.preset.id == preset.id
+                    val sameAsOriginal = preset.maxBitrate != null &&
+                        AutoQuality.presetMeansOriginal(preset, sourceBitrate, sourceHeight)
+                    FormActionRow(
+                        title = preset.label,
+                        subtitle = when {
+                            isSelected && serverLimitNote != null -> serverLimitNote
+                            sameAsOriginal -> "Same as Original"
+                            else -> null
+                        },
+                        onClick = {
+                            onDismiss()
+                            onSelect(QualitySelection.Manual(preset))
+                        },
+                        modifier = if (selectedRowIndex == idx + 1) Modifier.focusRequester(initialFocus) else Modifier,
+                        icon = if (isSelected) Icons.Filled.Check else null,
+                        iconTint = colors.accent,
+                    )
+                }
             }
 
             if (plan != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp, horizontal = 4.dp)
-                        .height(1.dp)
-                        .background(colors.hairline.copy(alpha = 0.7f)),
-                )
-                val hwText = plan.hwAccel?.takeIf { it.isNotBlank() }?.let { " · ${it.uppercase()}" }.orEmpty()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "${plan.modeLabel}$hwText",
-                        color = if (plan.mode == "direct") colors.healthy else colors.telemetry,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                item(key = "quality_divider") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp, horizontal = 4.dp)
+                            .height(1.dp)
+                            .background(colors.hairline.copy(alpha = 0.7f)),
                     )
+                }
+                item(key = "quality_telemetry") {
+                    val hwText = plan.hwAccel?.takeIf { it.isNotBlank() && it != "software" }?.let { " · ${it.uppercase()}" }.orEmpty()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${plan.modeLabel}$hwText",
+                            color = if (plan.mode == "direct") colors.healthy else colors.telemetry,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
