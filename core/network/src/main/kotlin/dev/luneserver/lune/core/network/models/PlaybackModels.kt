@@ -124,7 +124,8 @@ data class PlaybackPlan(
     val chapters: List<ChapterInfo> = emptyList(),
     val trickplay: TrickplayInfo? = null,
     @SerialName("segments") val rawSegments: List<SkipSegment>? = null,
-    @SerialName("transcode_enabled") val transcodeEnabled: Boolean = false,
+    // Older servers that omit it still offer the quality ladder.
+    @SerialName("transcode_enabled") val transcodeEnabled: Boolean = true,
     @SerialName("resume_position_ms") val resumePositionMs: Long = 0,
     @SerialName("duration_ms") val durationMs: Long = 0,
     @SerialName("expires_at") val expiresAt: String = "",

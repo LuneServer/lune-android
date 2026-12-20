@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,6 +74,17 @@ fun <T> MediaShelf(
     }
     val firstKey = remember(items) { items.firstOrNull()?.let(itemKey) }
 
+    // When the remembered card leaves the row (watched, removed) or a refresh adds cards before it,
+    // forget it and scroll back to the start, so the next entry lands on the first card.
+    LaunchedEffect(validKeys, firstKey) {
+        val remembered = lastFocusedKey
+        if (remembered != null && remembered in validKeys) return@LaunchedEffect
+        lastFocusedKey = null
+        if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+            listState.scrollToItem(0)
+        }
+    }
+
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -115,7 +127,12 @@ fun <T> MediaShelf(
                                 onSeeAll != null -> SEE_ALL_FOCUS_KEY
                                 else -> null
                             }
-                            if (targetKey != null) requesterFor(targetKey) else FocusRequester.Default
+                            // A FocusRequester whose card is scrolled out of the LazyRow is detached,
+                            // and focusing it throws. Redirect only to a composed card; otherwise let
+                            // the default search pick one (the effect below scrolls back to the start).
+                            val composed = targetKey != null &&
+                                listState.layoutInfo.visibleItemsInfo.any { it.key == targetKey }
+                            if (composed) requesterFor(targetKey!!) else FocusRequester.Default
                         }
                     }
                     .focusGroup(),

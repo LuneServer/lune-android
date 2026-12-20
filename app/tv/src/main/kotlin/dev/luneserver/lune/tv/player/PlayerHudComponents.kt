@@ -852,10 +852,8 @@ internal fun PlayerQualityPickerDialog(
                     FormActionRow(
                         title = AutoQuality.ORIGINAL_PRESET.label,
                         subtitle = "Transcoding is off on this server",
-                        onClick = {
-                            onDismiss()
-                            onSelect(QualitySelection.Manual(AutoQuality.ORIGINAL_PRESET))
-                        },
+                        // Original is the only stream this server offers: nothing to switch, no reload.
+                        onClick = onDismiss,
                         modifier = Modifier.focusRequester(initialFocus),
                         icon = Icons.Filled.Check,
                         iconTint = colors.accent,

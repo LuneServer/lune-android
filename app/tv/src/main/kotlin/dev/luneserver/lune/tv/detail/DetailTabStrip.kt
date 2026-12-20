@@ -3,6 +3,7 @@ package dev.luneserver.lune.tv.detail
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,10 +20,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -130,6 +138,7 @@ internal fun DetailHeroBackdrop(
 }
 
 /** Tab strip beneath the hero: focusing or selecting a tab switches the panel immediately. */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun DetailTabStrip(
     tabs: List<DetailTab>,
@@ -138,17 +147,31 @@ internal fun DetailTabStrip(
     modifier: Modifier = Modifier,
 ) {
     if (tabs.isEmpty()) return
-    LazyRow(
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = LuneSpacing.screenHorizontal, vertical = 4.dp),
+    // At most five short tabs: a plain Row keeps every tab composed, so the enter redirect below
+    // always has an attached FocusRequester.
+    val requesters = remember(tabs) { tabs.associateWith { FocusRequester() } }
+    val currentSelected by rememberUpdatedState(selectedTab)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = LuneSpacing.screenHorizontal, vertical = 4.dp)
+            .focusProperties {
+                // Up from the panel or Down from the action bar returns to the selected tab instead
+                // of the nearest one, which would switch the panel under the viewer.
+                @Suppress("DEPRECATION")
+                enter = { requesters[currentSelected] ?: FocusRequester.Default }
+            }
+            .focusGroup(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        items(tabs, key = { it.name }) { tab ->
+        tabs.forEach { tab ->
             LuneGlassButton(
                 text = tab.label,
                 active = tab == selectedTab,
                 onClick = { onSelectTab(tab) },
-                modifier = Modifier.onFocusChanged { if (it.isFocused) onSelectTab(tab) },
+                modifier = Modifier
+                    .focusRequester(requesters.getValue(tab))
+                    .onFocusChanged { if (it.isFocused) onSelectTab(tab) },
             )
         }
     }

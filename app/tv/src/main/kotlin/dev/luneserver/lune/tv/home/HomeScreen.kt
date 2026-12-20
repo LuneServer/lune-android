@@ -32,6 +32,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -434,42 +435,45 @@ fun HomeScreen(
 
             // ── Recently Added Shelves per Library (trailing "See all", no header buttons) ──
             visibleRecentShelves.forEach { shelf ->
-                MediaShelf(
-                    title = "Recently added in ${shelf.library.name}",
-                    items = shelf.entries,
-                    itemKey = { it.id },
-                    onSeeAll = {
-                        router.navigate(AppDestination.RecentLibrary(shelf.library.id, shelf.library.name, shelf.library.kind))
-                    },
-                ) { entry, focusMod ->
-                    val series = entry.series
-                    val item = entry.item
-                    if (entry.isSeries && series != null) {
-                        LunePosterCard(
-                            title = series.title,
-                            subtitle = if (entry.newEpisodeCount > 0) {
-                                LuneFormat.newEpisodesSubtitle(entry.newEpisodeCount)
-                            } else {
-                                LuneFormat.cardSubtitle(series)
-                            },
-                            posterUrl = series.posterUrl,
-                            enabledBadges = enabledBadges,
-                            badgeData = PosterBadgeData.of(series),
-                            watched = entry.watched,
-                            cardModifier = focusMod,
-                            onClick = { router.navigate(AppDestination.SeriesDetail(series.libraryId, series.title)) },
-                        )
-                    } else if (item != null) {
-                        LunePosterCard(
-                            title = LuneFormat.cardTitle(item),
-                            subtitle = LuneFormat.recentCardSubtitle(item),
-                            posterUrl = item.posterUrl,
-                            enabledBadges = enabledBadges,
-                            badgeData = PosterBadgeData.of(item),
-                            watched = entry.watched,
-                            cardModifier = focusMod,
-                            onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
-                        )
+                // Keyed so a shelf keeps its own scroll and focus memory when shelves come and go.
+                key(shelf.library.id) {
+                    MediaShelf(
+                        title = "Recently added in ${shelf.library.name}",
+                        items = shelf.entries,
+                        itemKey = { it.id },
+                        onSeeAll = {
+                            router.navigate(AppDestination.RecentLibrary(shelf.library.id, shelf.library.name, shelf.library.kind))
+                        },
+                    ) { entry, focusMod ->
+                        val series = entry.series
+                        val item = entry.item
+                        if (entry.isSeries && series != null) {
+                            LunePosterCard(
+                                title = series.title,
+                                subtitle = if (entry.newEpisodeCount > 0) {
+                                    LuneFormat.newEpisodesSubtitle(entry.newEpisodeCount)
+                                } else {
+                                    LuneFormat.cardSubtitle(series)
+                                },
+                                posterUrl = series.posterUrl,
+                                enabledBadges = enabledBadges,
+                                badgeData = PosterBadgeData.of(series),
+                                watched = entry.watched,
+                                cardModifier = focusMod,
+                                onClick = { router.navigate(AppDestination.SeriesDetail(series.libraryId, series.title)) },
+                            )
+                        } else if (item != null) {
+                            LunePosterCard(
+                                title = LuneFormat.cardTitle(item),
+                                subtitle = LuneFormat.recentCardSubtitle(item),
+                                posterUrl = item.posterUrl,
+                                enabledBadges = enabledBadges,
+                                badgeData = PosterBadgeData.of(item),
+                                watched = entry.watched,
+                                cardModifier = focusMod,
+                                onClick = { router.navigate(AppDestination.ItemDetail(item.id)) },
+                            )
+                        }
                     }
                 }
             }

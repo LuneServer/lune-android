@@ -204,7 +204,7 @@ data class TogetherOverview(
 /** Who may send Watch Together invites to this user. `nobody` blocks everyone, including household. */
 @Serializable(with = TogetherInvitePolicySerializer::class)
 enum class TogetherInvitePolicy(override val wireValue: String, val displayName: String) : WireEnum {
-    EVERYONE("everyone", "Everyone"), FAVOURITES("favourites", "Favourites Only"), NOBODY("nobody", "Nobody"),
+    EVERYONE("everyone", "Everyone"), FAVOURITES("favourites", "Favorites Only"), NOBODY("nobody", "Nobody"),
 }
 
 object TogetherInvitePolicySerializer : LenientEnumSerializer<TogetherInvitePolicy>(

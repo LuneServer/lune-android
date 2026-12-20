@@ -603,7 +603,7 @@ private fun PersonInviteRow(
         }
         LuneIconButton(
             icon = if (person.favourite) Icons.Filled.Star else Icons.Filled.StarBorder,
-            contentDescription = if (person.favourite) "Remove ${person.displayName} from favourites" else "Add ${person.displayName} to favourites",
+            contentDescription = if (person.favourite) "Remove ${person.displayName} from favorites" else "Add ${person.displayName} to favorites",
             active = person.favourite,
             onClick = onToggleFavourite,
         )

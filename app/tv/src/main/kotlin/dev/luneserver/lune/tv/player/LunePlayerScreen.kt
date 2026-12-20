@@ -51,6 +51,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,13 +89,17 @@ import dev.luneserver.lune.core.network.models.MediaItemSummaryDTO
 import dev.luneserver.lune.core.network.models.PlaybackPlan
 import dev.luneserver.lune.core.network.models.SubtitleStyle
 import dev.luneserver.lune.core.network.playback.AutoQuality
+import dev.luneserver.lune.core.network.playback.AutoQualityState
+import dev.luneserver.lune.core.network.playback.AutoStepDownController
 import dev.luneserver.lune.core.network.playback.AutoSkipPolicy
 import dev.luneserver.lune.core.network.playback.NetworkProbeCache
 import dev.luneserver.lune.core.network.playback.QualityPreset
 import dev.luneserver.lune.core.network.playback.QualitySelection
 import dev.luneserver.lune.core.network.playback.SkipSegmentTracker
 import dev.luneserver.lune.core.network.playback.SkipState
-import dev.luneserver.lune.core.network.playback.StallTracker
+import dev.luneserver.lune.core.network.playback.StepDownContext
+import dev.luneserver.lune.core.network.playback.StepDownResult
+import dev.luneserver.lune.core.network.playback.resolveLoadQuality
 import dev.luneserver.lune.core.network.playback.UpNextPhase
 import dev.luneserver.lune.core.network.playback.UpNextTiming
 import dev.luneserver.lune.core.ui.components.LuneArtworkImage
@@ -110,6 +115,10 @@ import dev.luneserver.lune.core.ui.tokens.LuneRadius
 import dev.luneserver.lune.core.ui.tokens.LuneTheme
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 import dev.luneserver.lune.tv.navigation.PlaybackLaunchRequest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.runtime.collectAsState
@@ -145,13 +154,14 @@ fun LunePlayerScreen(
         var errorMessage by remember(launchRequest.itemId) { mutableStateOf<String?>(null) }
 
         var qualitySelection by remember(launchRequest.itemId) { mutableStateOf<QualitySelection>(QualitySelection.Auto) }
-        var autoPreset by remember(launchRequest.itemId) { mutableStateOf<QualityPreset?>(null) }
-        var autoReason by remember(launchRequest.itemId) { mutableStateOf("auto") }
+        // Auto quality state is read by the load, never a key of it: storing the probe's pick must
+        // not restart (and so re-negotiate) the load that made it.
+        var autoQuality by remember(launchRequest.itemId) { mutableStateOf(AutoQualityState()) }
         var qualityNotice by remember(launchRequest.itemId) { mutableStateOf<String?>(null) }
-        val stallTracker = remember(launchRequest.itemId) { StallTracker() }
-        var stepDownInFlight by remember(launchRequest.itemId) { mutableStateOf(false) }
-        var pendingStepDown by remember(launchRequest.itemId) { mutableStateOf(false) }
-        var seekGen by remember(launchRequest.itemId) { mutableIntStateOf(0) }
+        val stepDown = remember(launchRequest.itemId) { AutoStepDownController() }
+        // The ExoPlayer and its listener outlive a next-episode switch: read per-title state through these.
+        val currentStepDown by rememberUpdatedState(stepDown)
+        val currentPlan by rememberUpdatedState(plan)
         var showPauseSynopsis by remember(launchRequest.itemId) { mutableStateOf(false) }
 
         var selectedAudioIdx by remember(launchRequest.itemId) { mutableStateOf(launchRequest.audioStreamIndex) }
@@ -233,30 +243,36 @@ fun LunePlayerScreen(
             val listener = object : Player.Listener {
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
-                    if (!playing) {
-                        stallTracker.endStall()
-                    }
+                    currentStepDown.onIsPlayingChanged(playing, exoPlayer.playWhenReady)
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     togetherSync.notePlaybackState(playbackState)
                     isBuffering = playbackState == Player.STATE_BUFFERING
                     if (playbackState == Player.STATE_BUFFERING) {
-                        val paused = !exoPlayer.playWhenReady
-                        if (stallTracker.onStall(System.currentTimeMillis(), paused)) {
-                            pendingStepDown = true
-                        }
+                        currentStepDown.onBuffering(System.currentTimeMillis(), paused = !exoPlayer.playWhenReady)
                     } else if (playbackState == Player.STATE_READY) {
-                        stallTracker.endStall()
+                        currentStepDown.onReady()
                     }
                     if (playbackState == Player.STATE_ENDED) {
                         hasEnded = true
                     }
                 }
+
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    // Every seek (viewer, auto-skip, Watch Together sync) rebuffers by design.
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                        currentStepDown.onSeek(System.currentTimeMillis())
+                    }
+                }
             }
             exoPlayer.addListener(listener)
             onDispose {
-                val activePlan = plan
+                val activePlan = currentPlan
                 val finalPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val finalDur = exoPlayer.duration.coerceAtLeast(durationMs)
                 exoPlayer.removeListener(listener)
@@ -265,7 +281,8 @@ fun LunePlayerScreen(
                 together?.leaveInBackground()
                 exoPlayer.release()
                 if (activePlan != null) {
-                    scope.launch {
+                    // Not `scope`: it is cancelled with this composition before the report could run.
+                    PlayerTeardownScope.launch {
                         val completed = finalDur > 0 && finalPos >= finalDur - 15_000L
                         runCatching {
                             authSession.client.updateProgress(
@@ -289,8 +306,66 @@ fun LunePlayerScreen(
             }
         }
 
-        // Negotiate playback & load stream (supports Auto start probe, manual rungs, and step-down)
-        LaunchedEffect(launchRequest.itemId, qualitySelection, autoPreset, selectedAudioIdx, reloadNonce) {
+        /** Loads [negotiated] into the player at [explicitStart] (null = the plan's resume point). */
+        fun loadPlan(negotiated: PlaybackPlan, explicitStart: Long?, fallbackDurationMs: Long) {
+            plan = negotiated
+            stepDown.onPlanAdopted(System.currentTimeMillis())
+            durationMs = negotiated.durationMs.takeIf { it > 0 } ?: fallbackDurationMs
+            skipTracker.reset(negotiated.segments)
+
+            val streamUrl = authSession.client.resolveUrl(negotiated.streamUrl)
+                ?: throw IllegalStateException("Invalid stream URL")
+
+            val subtitleConfigs = negotiated.subtitles.mapNotNull { sub ->
+                val subUrl = authSession.client.resolveUrl(sub.url) ?: return@mapNotNull null
+                val mime = when (sub.format?.lowercase()) {
+                    "ass", "ssa" -> MimeTypes.TEXT_SSA
+                    "srt", "subrip" -> MimeTypes.APPLICATION_SUBRIP
+                    else -> MimeTypes.TEXT_VTT
+                }
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
+                    .setId(sub.index.toString())
+                    .setLabel(LuneFormat.subtitleTrackLabel(sub))
+                    .setLanguage(sub.language.ifBlank { null })
+                    .setMimeType(mime)
+                    .setSelectionFlags(
+                        if (selectedSubtitleId == sub.index.toString() ||
+                            (selectedSubtitleId == null && negotiated.selectedSubtitleIndex == sub.index)
+                        ) C.SELECTION_FLAG_DEFAULT else 0
+                    )
+                    .build()
+            }
+
+            val mediaItem = MediaItem.Builder()
+                .setUri(Uri.parse(streamUrl))
+                .setSubtitleConfigurations(subtitleConfigs)
+                .build()
+
+            val startPos = when {
+                explicitStart != null && explicitStart < 1_000L -> 0L
+                explicitStart != null -> explicitStart
+                negotiated.resumePositionMs > 0 -> negotiated.resumePositionMs
+                else -> 0L
+            }
+
+            exoPlayer.setMediaItem(mediaItem, startPos)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = !togetherSync.isActive
+            togetherSync.hasPlan = true
+            togetherSync.tick()
+
+            // Turn off subtitles if explicitly requested
+            if (selectedSubtitleId == PlaybackLaunchRequest.SUBTITLES_OFF_ID) {
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+            }
+        }
+
+        // Negotiate playback & load the stream. Auto quality state is deliberately not a key: the
+        // start probe's pick is stored after negotiating, without restarting this load.
+        LaunchedEffect(launchRequest.itemId, qualitySelection, selectedAudioIdx, reloadNonce) {
             errorMessage = null
             isBuffering = true
             hasEnded = false
@@ -302,140 +377,84 @@ fun LunePlayerScreen(
                     nextEpisode = runCatching { authSession.client.nextEpisode(launchRequest.itemId) }.getOrNull()
                 }
 
-                val srcW = loadedDetail.videoWidth ?: 0
                 val srcH = loadedDetail.videoHeight ?: 0
                 val srcBitrate = loadedDetail.bitrate.takeIf { it > 0L }
-                val availablePresets = AutoQuality.presetsForSource(srcW, srcH)
+                val load = resolveLoadQuality(
+                    selection = qualitySelection,
+                    auto = autoQuality,
+                    available = AutoQuality.presetsForSource(loadedDetail.videoWidth ?: 0, srcH),
+                    sourceBitrate = srcBitrate,
+                    sourceHeight = srcH,
+                    probe = { authSession.client.playbackProbe() },
+                )
+                autoQuality = load.auto
 
-                // On initial Auto load (no step-down preset chosen yet), probe LAN vs remote.
-                var effectiveAutoPreset = autoPreset
-                if (qualitySelection is QualitySelection.Auto && effectiveAutoPreset == null && reloadNonce == 0) {
-                    val probe = authSession.client.playbackProbe()
-                    if (probe != null && probe.remote) {
-                        effectiveAutoPreset = AutoQuality.pickStartPreset(availablePresets, probe.throughputBps, srcBitrate)
-                        if (effectiveAutoPreset != null) {
-                            autoPreset = effectiveAutoPreset
-                            autoReason = "auto"
-                        }
-                    }
-                }
-
-                val previousPlan = plan
-                val seekGenAtStart = seekGen
-                val explicitStart = if (reloadNonce > 0 || previousPlan != null) {
+                val explicitStart = if (reloadNonce > 0 || plan != null) {
                     exoPlayer.currentPosition.takeIf { it > 0L } ?: launchRequest.startPositionMs
                 } else {
                     launchRequest.startPositionMs
-                }
-
-                val (reqBitrate, reqWidth, reqHeight, reqForce, reqReason) = when (val sel = qualitySelection) {
-                    QualitySelection.Auto -> {
-                        val p = effectiveAutoPreset
-                        if (p?.maxBitrate != null) {
-                            QualityNegotiationArgs(p.maxBitrate, p.width ?: 3840, p.height ?: 2160, null, autoReason)
-                        } else {
-                            QualityNegotiationArgs(null, 3840, 2160, null, null)
-                        }
-                    }
-                    is QualitySelection.Manual -> {
-                        val p = sel.preset
-                        if (AutoQuality.presetMeansOriginal(p, srcBitrate, srcH)) {
-                            QualityNegotiationArgs(null, 3840, 2160, null, null)
-                        } else {
-                            QualityNegotiationArgs(p.maxBitrate, p.width ?: 3840, p.height ?: 2160, true, null)
-                        }
-                    }
                 }
 
                 val caps = AndroidTvCapabilities.probe(
                     context = context,
                     audioStreamIndex = selectedAudioIdx,
                     startPositionMs = explicitStart,
-                    maxBitrate = reqBitrate,
-                    maxWidth = reqWidth,
-                    maxHeight = reqHeight,
-                    forceTranscode = reqForce,
-                    qualityReason = reqReason,
+                    maxBitrate = load.request.maxBitrate,
+                    maxWidth = load.request.maxWidth,
+                    maxHeight = load.request.maxHeight,
+                    forceTranscode = load.request.forceTranscode,
+                    qualityReason = load.request.reason,
                 )
-                var negotiated = authSession.client.negotiatePlayback(launchRequest.itemId, caps)
-
-                // If the viewer sought while an auto step-down was in flight, renegotiate at the new position (`lune` #123).
-                if (reqReason == "auto_step_down") {
-                    val restartMs = AutoQuality.stepDownRestartMs(seekGenAtStart, seekGen, exoPlayer.currentPosition)
-                    if (restartMs != null) {
-                        negotiated = authSession.client.negotiatePlayback(
-                            launchRequest.itemId,
-                            caps.copy(startPositionMs = restartMs),
-                        )
-                    }
-                    if (previousPlan != null && AutoQuality.planIsLower(
-                            nextLimitBitrate = negotiated.limitBitrate,
-                            nextLimitedBy = negotiated.limitedBy,
-                            currentLimitBitrate = previousPlan.limitBitrate,
-                            sourceBitrate = srcBitrate,
-                        )
-                    ) {
-                        qualityNotice = "Lowered quality to ${AutoQuality.describeCurrentQuality(negotiated, srcH)}"
-                    }
-                    stepDownInFlight = false
-                }
-
-                plan = negotiated
-                stallTracker.reset(System.currentTimeMillis())
-                durationMs = negotiated.durationMs.takeIf { it > 0 } ?: loadedDetail.durationMs
-                skipTracker.reset(negotiated.segments)
-
-                val streamUrl = authSession.client.resolveUrl(negotiated.streamUrl)
-                    ?: throw IllegalStateException("Invalid stream URL")
-
-                val subtitleConfigs = negotiated.subtitles.mapNotNull { sub ->
-                    val subUrl = authSession.client.resolveUrl(sub.url) ?: return@mapNotNull null
-                    val mime = when (sub.format?.lowercase()) {
-                        "ass", "ssa" -> MimeTypes.TEXT_SSA
-                        "srt", "subrip" -> MimeTypes.APPLICATION_SUBRIP
-                        else -> MimeTypes.TEXT_VTT
-                    }
-                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUrl))
-                        .setId(sub.index.toString())
-                        .setLabel(LuneFormat.subtitleTrackLabel(sub))
-                        .setLanguage(sub.language.ifBlank { null })
-                        .setMimeType(mime)
-                        .setSelectionFlags(
-                            if (selectedSubtitleId == sub.index.toString() ||
-                                (selectedSubtitleId == null && negotiated.selectedSubtitleIndex == sub.index)
-                            ) C.SELECTION_FLAG_DEFAULT else 0
-                        )
-                        .build()
-                }
-
-                val mediaItem = MediaItem.Builder()
-                    .setUri(Uri.parse(streamUrl))
-                    .setSubtitleConfigurations(subtitleConfigs)
-                    .build()
-
-                val startPos = when {
-                    explicitStart != null && explicitStart < 1_000L -> 0L
-                    explicitStart != null -> explicitStart
-                    negotiated.resumePositionMs > 0 -> negotiated.resumePositionMs
-                    else -> 0L
-                }
-
-                exoPlayer.setMediaItem(mediaItem, startPos)
-                exoPlayer.prepare()
-                exoPlayer.playWhenReady = !togetherSync.isActive
-                togetherSync.hasPlan = true
-                togetherSync.tick()
-
-                // Turn off subtitles if explicitly requested
-                if (selectedSubtitleId == PlaybackLaunchRequest.SUBTITLES_OFF_ID) {
-                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                        .buildUpon()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                        .build()
-                }
+                val negotiated = authSession.client.negotiatePlayback(launchRequest.itemId, caps)
+                loadPlan(negotiated, explicitStart, loadedDetail.durationMs)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 errorMessage = e.message ?: "Failed to start playback"
                 isBuffering = false
+            }
+        }
+
+        /**
+         * Auto step-down (`lune` #123): negotiates one rung lower first and switches only when that
+         * works, so a failed negotiation keeps the current stream playing.
+         */
+        fun startStepDown(current: PlaybackPlan, next: QualityPreset) {
+            val d = detail ?: return
+            val srcBitrate = d.bitrate.takeIf { it > 0L }
+            scope.launch {
+                val result = stepDown.stepDown(
+                    current = current,
+                    next = next,
+                    sourceBitrate = srcBitrate,
+                    positionMs = { exoPlayer.currentPosition },
+                    isStillCurrent = { plan?.sessionId == current.sessionId },
+                    negotiate = { request, startMs ->
+                        val caps = AndroidTvCapabilities.probe(
+                            context = context,
+                            audioStreamIndex = selectedAudioIdx,
+                            startPositionMs = startMs,
+                            maxBitrate = request.maxBitrate,
+                            maxWidth = request.maxWidth,
+                            maxHeight = request.maxHeight,
+                            forceTranscode = request.forceTranscode,
+                            qualityReason = request.reason,
+                        )
+                        authSession.client.negotiatePlayback(current.itemId, caps)
+                    },
+                    stopSession = { authSession.client.stopPlaybackSession(it) },
+                )
+                if (result is StepDownResult.Adopt) {
+                    if (result.lowered) {
+                        autoQuality = autoQuality.copy(preset = next, reason = "auto_step_down")
+                        // This title stays at the lowered rung; the next play probes the connection again.
+                        NetworkProbeCache.clear()
+                        qualityNotice = "Lowered quality to ${AutoQuality.describeCurrentQuality(result.plan, d.videoHeight ?: 0)}"
+                    }
+                    runCatching {
+                        loadPlan(result.plan, result.startMs ?: exoPlayer.currentPosition, d.durationMs)
+                    }.onFailure { errorMessage = it.message ?: "Failed to start playback" }
+                }
             }
         }
 
@@ -456,8 +475,7 @@ fun LunePlayerScreen(
         fun userSeek(targetMs: Long) {
             if (togetherSync.isActive && !togetherSync.mayControl()) return
             val clamped = targetMs.coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
-            seekGen++
-            stallTracker.reset(System.currentTimeMillis())
+            // The player listener resets the stall tracker on every seek discontinuity.
             exoPlayer.seekTo(clamped)
             togetherSync.noteLocalSeek(clamped / 1000.0)
         }
@@ -506,27 +524,22 @@ fun LunePlayerScreen(
                     }
                 }
 
-                // Smart remote quality: step down one rung on persistent stall while playing in Auto mode (`lune` #123).
+                // Smart remote quality: step down one rung on persistent stall (`lune` #123).
                 val now = System.currentTimeMillis()
-                val paused = !exoPlayer.playWhenReady
-                if (qualitySelection is QualitySelection.Auto &&
-                    !stepDownInFlight &&
-                    activePlan.transcodeEnabled &&
-                    activePlan.canTranscode &&
-                    !paused &&
-                    (pendingStepDown || stallTracker.longStallDue(now, paused = false))
-                ) {
-                    pendingStepDown = false
+                val due = stepDown.checkDue(
+                    now,
+                    StepDownContext(
+                        autoMode = qualitySelection is QualitySelection.Auto,
+                        plan = activePlan,
+                        inWatchTogether = togetherSync.isActive,
+                        paused = !exoPlayer.playWhenReady,
+                    ),
+                )
+                if (due) {
                     val d = detail
                     val avail = AutoQuality.presetsForSource(d?.videoWidth ?: 0, d?.videoHeight ?: 0)
-                    val lower = AutoQuality.nextLowerPreset(avail, activePlan, d?.bitrate?.takeIf { it > 0L })
-                    if (lower != null) {
-                        stepDownInFlight = true
-                        NetworkProbeCache.clear()
-                        autoReason = "auto_step_down"
-                        autoPreset = lower
-                        reloadNonce++
-                    }
+                    AutoQuality.nextLowerPreset(avail, activePlan, d?.bitrate?.takeIf { it > 0L })
+                        ?.let { startStepDown(activePlan, it) }
                 }
 
                 // Periodic progress sync every 10s
@@ -694,6 +707,7 @@ fun LunePlayerScreen(
 
         LaunchedEffect(
             isPlaying,
+            hasEnded,
             hudVisible,
             activeDrawerTab,
             activeMenu,
@@ -706,6 +720,7 @@ fun LunePlayerScreen(
             hudInteractionNonce,
         ) {
             val eligibleForPauseSynopsis = !isPlaying &&
+                !hasEnded &&
                 !isBuffering &&
                 errorMessage == null &&
                 activeDrawerTab == null &&
@@ -1539,9 +1554,8 @@ fun LunePlayerScreen(
                             if (next != qualitySelection) {
                                 qualitySelection = next
                                 if (next is QualitySelection.Auto) {
-                                    NetworkProbeCache.clear()
-                                    autoPreset = null
-                                    autoReason = "auto"
+                                    // Same start as a fresh play: probe (cached up to 10 min), then pick a rung.
+                                    autoQuality = AutoQualityState()
                                 }
                                 reloadNonce++
                             }
@@ -1562,10 +1576,5 @@ fun LunePlayerScreen(
 /** How long the remote must be quiet before a scrub lands. */
 private const val SCRUB_COMMIT_DELAY_MS = 900L
 
-private data class QualityNegotiationArgs(
-    val maxBitrate: Long?,
-    val maxWidth: Int,
-    val maxHeight: Int,
-    val forceTranscode: Boolean?,
-    val qualityReason: String?,
-)
+/** Outlives the player composition so the final progress report and session stop still run. */
+private val PlayerTeardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
