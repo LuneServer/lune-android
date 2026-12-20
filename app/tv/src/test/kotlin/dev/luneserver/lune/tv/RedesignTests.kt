@@ -1,5 +1,6 @@
 package dev.luneserver.lune.tv
 
+import dev.luneserver.lune.core.network.client.LuneApiError
 import dev.luneserver.lune.core.network.models.HomeUpNextItem
 import dev.luneserver.lune.core.network.models.MediaItemSummaryDTO
 import dev.luneserver.lune.core.network.models.ProgressDTO
@@ -7,6 +8,7 @@ import dev.luneserver.lune.core.network.models.SeriesSummaryDTO
 import dev.luneserver.lune.core.ui.ambient.LuneAmbient
 import dev.luneserver.lune.core.ui.format.LuneFormat
 import dev.luneserver.lune.core.ui.tokens.LuneDetailTitle
+import dev.luneserver.lune.tv.onboarding.DevicePairingErrors
 import dev.luneserver.lune.tv.watchnext.WatchNextSync
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -126,5 +128,45 @@ class RedesignTests {
         val nextUp = HomeUpNextItem(item = hdEp, progress = null, lastPlayedAt = "", isNextUp = true)
         // 1080p is intentionally excluded (4K and HDR only)
         assertEquals("Next up · S01E01 · 45m", WatchNextSync.contextLine(nextUp))
+    }
+
+    @Test
+    fun pairingErrorMapperProducesFriendlySentenceCaseCopy() {
+        assertEquals(
+            "Couldn't reach the server. Check your network, then try again.",
+            DevicePairingErrors.friendlyMessage(LuneApiError.NetworkError(RuntimeException("timeout"))),
+        )
+        assertEquals(
+            "Too many tries. Wait a moment, then get a new code.",
+            DevicePairingErrors.friendlyMessage(LuneApiError.RateLimited(30)),
+        )
+        assertEquals(
+            "This Android TV is waiting for the server owner to approve it.",
+            DevicePairingErrors.friendlyMessage(LuneApiError.AirlockPendingApproval()),
+        )
+        assertEquals(
+            "This Android TV was removed from the server. Pair it again to continue.",
+            DevicePairingErrors.friendlyMessage(LuneApiError.AirlockDeviceRevoked()),
+        )
+        assertEquals(
+            "That code expired. Get a new one to sign in.",
+            DevicePairingErrors.friendlyMessage(LuneApiError.ExpiredToken()),
+        )
+        assertEquals(
+            "Sign-in was denied. Get a new code to try again.",
+            DevicePairingErrors.friendlyMessage(LuneApiError.AccessDenied()),
+        )
+        assertEquals(
+            "Your sign-in expired. Scan the code or sign in with your password.",
+            DevicePairingErrors.friendlyRawMessage("authentication required"),
+        )
+        assertEquals(
+            "Invalid username or password",
+            DevicePairingErrors.friendlyRawMessage("invalid username or password"),
+        )
+        assertEquals(
+            DevicePairingErrors.GENERIC_FAILURE,
+            DevicePairingErrors.friendlyMessage(IllegalStateException("boom")),
+        )
     }
 }

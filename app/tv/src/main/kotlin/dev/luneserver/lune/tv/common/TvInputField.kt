@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,6 +23,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -30,7 +32,11 @@ import androidx.compose.ui.unit.sp
 import dev.luneserver.lune.core.ui.tokens.LuneRadius
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 
-/** Labelled single-line text input for the TV (opens the system IME on select). */
+/**
+ * Labelled single-line text input for Android TV (opens the system IME on select).
+ * Supports [imeAction], [keyboardActions], and [inputModifier] for explicit D-pad focus routing
+ * and keyboard Next/Done progression (`lune-apple` #52 parity).
+ */
 @Composable
 internal fun TvInputField(
     label: String,
@@ -38,7 +44,10 @@ internal fun TvInputField(
     onValueChange: (String) -> Unit,
     isPassword: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
+    imeAction: ImeAction = ImeAction.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     modifier: Modifier = Modifier,
+    inputModifier: Modifier = Modifier,
 ) {
     val colors = LuneThemeTokens.colors
     var isFocused by remember { mutableStateOf(false) }
@@ -69,8 +78,13 @@ internal fun TvInputField(
                 textStyle = TextStyle(color = colors.ink, fontSize = 14.sp),
                 cursorBrush = SolidColor(colors.tone),
                 visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-                modifier = Modifier
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = keyboardType,
+                    imeAction = imeAction,
+                    autoCorrectEnabled = false,
+                ),
+                keyboardActions = keyboardActions,
+                modifier = inputModifier
                     .fillMaxWidth()
                     .onFocusChanged { isFocused = it.isFocused },
             )

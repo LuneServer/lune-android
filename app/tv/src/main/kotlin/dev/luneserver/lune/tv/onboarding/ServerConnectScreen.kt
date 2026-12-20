@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import dev.luneserver.lune.core.network.auth.AuthSession
 import dev.luneserver.lune.core.ui.brand.LuneLockup
 import dev.luneserver.lune.core.ui.components.LunePrimaryButton
+import dev.luneserver.lune.core.ui.components.LuneSurfaceCard
 import dev.luneserver.lune.core.ui.tokens.LuneFont
 import dev.luneserver.lune.core.ui.tokens.LuneRadius
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
@@ -61,7 +63,7 @@ fun ServerConnectScreen(
             try {
                 authSession.connectServer(urlInput)
             } catch (e: Throwable) {
-                errorMessage = e.message ?: "Could not connect to Lune server"
+                errorMessage = DevicePairingErrors.friendlyRawMessage(e.message)
             } finally {
                 connecting = false
             }
@@ -75,84 +77,85 @@ fun ServerConnectScreen(
             .padding(48.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Column(
+        LuneSurfaceCard(
             modifier = Modifier
                 .widthIn(max = 520.dp)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(LuneRadius.lg))
-                .background(colors.surface)
-                .border(1.dp, colors.hairline, RoundedCornerShape(LuneRadius.lg))
-                .padding(32.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .fillMaxWidth(),
         ) {
-            LuneLockup(markSize = 30.dp, showTagline = true)
-
-            Text(
-                text = "Connect to your Lune Server",
-                color = colors.ink,
-                style = LuneFont.sectionTitle,
-            )
-            Text(
-                text = "Enter your server address on the LAN, HTTPS domain, or Tailscale (e.g. http://192.168.1.10:5863). Away from home? Enter your server’s web address and you’ll get a pairing code step next.",
-                color = colors.inkSecondary,
-                style = LuneFont.body,
-            )
-
-            var urlFocused by remember { mutableStateOf(false) }
-            val inputShape = RoundedCornerShape(LuneRadius.md)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(inputShape)
-                    .background(if (urlFocused) colors.tone.copy(alpha = 0.08f) else colors.elevated)
-                    .border(
-                        width = if (urlFocused) 2.dp else 1.dp,
-                        color = if (urlFocused) colors.tone else colors.hairline,
-                        shape = inputShape,
-                    )
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                BasicTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = colors.ink, fontSize = 15.sp),
-                    cursorBrush = SolidColor(colors.tone),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        imeAction = ImeAction.Go,
-                    ),
-                    keyboardActions = KeyboardActions(onGo = { submit() }),
+                LuneLockup(markSize = 30.dp, showTagline = true)
+
+                Text(
+                    text = "Connect to your Lune server",
+                    color = colors.inkStrong,
+                    style = LuneFont.onboardingTitle,
+                )
+                Text(
+                    text = "Enter your server address on the LAN, HTTPS domain, or Tailscale (e.g. http://192.168.1.10:5863). Away from home? Enter your server’s web address and you’ll get a pairing code step next.",
+                    color = colors.inkSecondary,
+                    style = LuneFont.body,
+                )
+
+                var urlFocused by remember { mutableStateOf(false) }
+                val inputShape = RoundedCornerShape(LuneRadius.md)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .onFocusChanged { urlFocused = it.isFocused },
-                )
-            }
-
-            if (errorMessage != null) {
-                Text(
-                    text = errorMessage!!,
-                    color = colors.danger,
-                    fontSize = 13.sp,
-                )
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                LunePrimaryButton(
-                    text = if (connecting) "Connecting…" else "Connect",
-                    onClick = ::submit,
-                    enabled = !connecting && urlInput.isNotBlank(),
-                )
-                if (connecting) {
-                    CircularProgressIndicator(
-                        color = colors.ink,
-                        strokeWidth = 2.dp,
+                        .clip(inputShape)
+                        .background(if (urlFocused) colors.tone.copy(alpha = 0.08f) else colors.elevated)
+                        .border(
+                            width = if (urlFocused) 2.dp else 1.dp,
+                            color = if (urlFocused) colors.tone else colors.hairline,
+                            shape = inputShape,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    BasicTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = colors.ink, fontSize = 15.sp),
+                        cursorBrush = SolidColor(colors.tone),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Go,
+                        ),
+                        keyboardActions = KeyboardActions(onGo = { submit() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { urlFocused = it.isFocused },
                     )
+                }
+
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage!!,
+                        color = colors.danger,
+                        fontSize = 13.sp,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    LunePrimaryButton(
+                        text = if (connecting) "Connecting…" else "Connect",
+                        onClick = ::submit,
+                        enabled = !connecting && urlInput.isNotBlank(),
+                    )
+                    if (connecting) {
+                        CircularProgressIndicator(
+                            color = colors.ink,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }

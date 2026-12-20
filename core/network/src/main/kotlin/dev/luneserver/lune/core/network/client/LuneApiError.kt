@@ -49,6 +49,7 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
     class AuthorizationPending : LuneApiError("Waiting for approval", 428)
     class SlowDown : LuneApiError("Polling too fast", 429)
     class ExpiredToken : LuneApiError("Pairing code expired", 410)
+    class AccessDenied : LuneApiError("Sign-in was denied", 403)
     /** Older servers without `X-Lune-Profile-Auth-Error`: `X-Lune-PIN-Required: true`. */
     class PinRequired(detail: String) : LuneApiError(detail, 401)
     class ProfileAuth(val challenge: ProfileAuthChallenge, detail: String) : LuneApiError(detail, 401)
@@ -125,13 +126,14 @@ sealed class LuneApiError(message: String, val httpStatus: Int? = null) : Except
                     410 -> return ExpiredToken()
                     429 -> return SlowDown()
                     403 -> if (msg.contains("access_denied", ignoreCase = true) || code.equals("access_denied", ignoreCase = true)) {
-                        return ExpiredToken()
+                        return AccessDenied()
                     }
                 }
                 when (code?.lowercase()) {
                     "authorization_pending" -> return AuthorizationPending()
                     "slow_down" -> return SlowDown()
-                    "expired_token", "access_denied" -> return ExpiredToken()
+                    "expired_token" -> return ExpiredToken()
+                    "access_denied" -> return AccessDenied()
                 }
             }
             // Airlock statuses first (header, or the Airlock's `error` body field): they are never about the session.

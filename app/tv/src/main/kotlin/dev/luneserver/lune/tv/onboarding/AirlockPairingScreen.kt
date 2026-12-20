@@ -58,6 +58,9 @@ import dev.luneserver.lune.core.network.airlock.AirlockCode
 import dev.luneserver.lune.core.ui.brand.LuneLockup
 import dev.luneserver.lune.core.ui.components.LuneGlassButton
 import dev.luneserver.lune.core.ui.components.LunePrimaryButton
+import dev.luneserver.lune.core.ui.components.LuneStatusDot
+import dev.luneserver.lune.core.ui.components.LuneStatusTone
+import dev.luneserver.lune.core.ui.components.LuneSurfaceCard
 import dev.luneserver.lune.core.ui.tokens.LuneFont
 import dev.luneserver.lune.core.ui.tokens.LuneRadius
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
@@ -111,7 +114,7 @@ fun AirlockPairingScreen(
 
     OnboardingCard {
         LuneLockup(markSize = 28.dp)
-        Text(text = "Enter pairing code", color = colors.ink, style = LuneFont.sectionTitle)
+        Text(text = "Enter pairing code", color = colors.inkStrong, style = LuneFont.onboardingTitle)
         if (deviceRemoved) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
                 Icon(Icons.Filled.Info, contentDescription = null, tint = colors.warning, modifier = Modifier.size(16.dp))
@@ -157,7 +160,7 @@ fun AirlockPairingScreen(
                 onValueChange = { code = AirlockCode.normalize(it).take(CODE_INPUT_MAX) },
                 singleLine = true,
                 enabled = !pairing,
-                textStyle = LuneFont.pairingCode.copy(color = colors.telemetry, textAlign = TextAlign.Center),
+                textStyle = LuneFont.pairingCode.copy(color = colors.inkStrong, textAlign = TextAlign.Center),
                 cursorBrush = SolidColor(colors.tone),
                 visualTransformation = PairingCodeTransformation,
                 keyboardOptions = KeyboardOptions(
@@ -184,11 +187,11 @@ fun AirlockPairingScreen(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             LunePrimaryButton(
-                text = if (pairing) "Pairing…" else "Pair This TV",
+                text = if (pairing) "Pairing…" else "Pair this TV",
                 onClick = ::submit,
                 enabled = !pairing && AirlockCode.isPlausible(code),
             )
-            LuneGlassButton(text = "Change Server", onClick = onChangeServer)
+            LuneGlassButton(text = "Change server", onClick = onChangeServer)
             if (pairing) {
                 CircularProgressIndicator(color = colors.ink, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
             }
@@ -232,15 +235,13 @@ fun AirlockApprovalScreen(
 
     OnboardingCard {
         LuneLockup(markSize = 28.dp)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (errorMessage == null) {
-                CircularProgressIndicator(color = colors.ink, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
-            }
-            Text(
-                text = "Waiting for the server owner to approve this TV",
-                color = colors.ink,
-                style = LuneFont.sectionTitle,
-            )
+        Text(
+            text = "Waiting for the server owner to approve this TV",
+            color = colors.inkStrong,
+            style = LuneFont.onboardingTitle,
+        )
+        if (errorMessage == null) {
+            LuneStatusDot(label = "Waiting for approval…", tone = LuneStatusTone.LIVE)
         }
         val name = deviceLabel.ifBlank { "This TV" }
         Text(
@@ -259,13 +260,13 @@ fun AirlockApprovalScreen(
         Spacer(modifier = Modifier.height(2.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (errorMessage != null) {
-                LunePrimaryButton(text = "Try Again", onClick = { retryNonce++ })
+                LunePrimaryButton(text = "Try again", onClick = { retryNonce++ })
             }
             LuneGlassButton(
-                text = "Use a Different Code",
+                text = "Use a different code",
                 onClick = { scope.launch { authSession.restartAirlockPairing() } },
             )
-            LuneGlassButton(text = "Change Server", onClick = onChangeServer)
+            LuneGlassButton(text = "Change server", onClick = onChangeServer)
         }
     }
 }
@@ -281,18 +282,21 @@ private fun OnboardingCard(content: @Composable () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         // Scrolls only if it would not fit the 540 dp canvas (e.g. with the "removed" notice).
-        Column(
+        LuneSurfaceCard(
             modifier = Modifier
                 .widthIn(max = 560.dp)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(LuneRadius.lg))
-                .background(colors.surface)
-                .border(1.dp, colors.hairline, RoundedCornerShape(LuneRadius.lg))
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 32.dp, vertical = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .fillMaxWidth(),
+            paddingHorizontal = 32.dp,
+            paddingVertical = 26.dp,
         ) {
-            content()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                content()
+            }
         }
     }
 }
