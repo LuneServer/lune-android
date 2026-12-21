@@ -20,11 +20,9 @@ class WatchNextArtworkProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw SecurityException("Watch Next artwork is read-only")
-        val name = uri.lastPathSegment ?: throw FileNotFoundException(uri.toString())
-        if (!SAFE_NAME.matches(name)) throw FileNotFoundException(uri.toString())
-        val ctx = context ?: throw FileNotFoundException(uri.toString())
-        val file = File(WatchNextSync.artworkDir(ctx), name)
-        if (!file.isFile) throw FileNotFoundException(uri.toString())
+        val ctx = context ?: throw FileNotFoundException("Artwork not found")
+        val name = uri.pathSegments.singleOrNull() ?: throw FileNotFoundException("Artwork not found")
+        val file = resolveArtworkFile(WatchNextSync.artworkDir(ctx), name)
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
@@ -44,7 +42,37 @@ class WatchNextArtworkProvider : ContentProvider() {
 
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
 
-    private companion object {
-        val SAFE_NAME = Regex("^[a-f0-9]{16,64}\\.jpg$")
+    internal companion object {
+        private val SAFE_NAME = Regex("\\A[a-f0-9]{16,64}\\.jpg\\z")
+
+        /**
+         * Validates [name] and resolves it strictly inside [artworkDir], blocking path traversal
+         * and symlink escapes before any file access.
+         */
+        @Throws(FileNotFoundException::class)
+        fun resolveArtworkFile(artworkDir: File, name: String?): File {
+            if (name.isNullOrEmpty() || !SAFE_NAME.matches(name)) {
+                throw FileNotFoundException("Invalid artwork name")
+            }
+            val canonicalDir = artworkDir.canonicalFile
+            val basePath = canonicalDir.toPath()
+            val resolvedPath = basePath.resolve(name).normalize()
+            if (!resolvedPath.startsWith(basePath)) {
+                throw FileNotFoundException("Invalid artwork path")
+            }
+            val canonicalFile = resolvedPath.toFile().canonicalFile
+            val canonicalDirPrefix = canonicalDir.path.let {
+                if (it.endsWith(File.separator)) it else it + File.separator
+            }
+            if (!canonicalFile.toPath().startsWith(basePath) ||
+                !canonicalFile.canonicalPath.startsWith(canonicalDirPrefix)
+            ) {
+                throw FileNotFoundException("Invalid artwork path")
+            }
+            if (!canonicalFile.isFile) {
+                throw FileNotFoundException("Artwork not found")
+            }
+            return canonicalFile
+        }
     }
 }
