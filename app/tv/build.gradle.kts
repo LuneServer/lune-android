@@ -8,7 +8,11 @@ plugins {
 
 android {
     namespace = "dev.luneserver.lune.tv"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "dev.luneserver.lune.tv"

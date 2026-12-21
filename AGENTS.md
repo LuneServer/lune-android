@@ -1,6 +1,6 @@
 # AGENTS.md — `LuneServer/lune-android` (Native Android Clients)
 
-This document describes the architecture, conventions, design invariants, and build workflow for **Lune Android** (`github.com/LuneServer/lune-android`), starting with the native **Android TV** client (`minSdk 26`, `compileSdk 35`, `targetSdk 35`).
+This document describes the architecture, conventions, design invariants, and build workflow for **Lune Android** (`github.com/LuneServer/lune-android`), starting with the native **Android TV** client (`minSdk 26`, `compileSdk 37.1`, `targetSdk 35`).
 
 > **Branch Workflow (keep it simple):**
 > - **One task at a time, in this checkout.** Start with `git status`, fetch, fast-forward `main`, and branch with `git switch -c <type>/<short-topic> main`. Never commit directly to `main`.
@@ -24,10 +24,10 @@ This document describes the architecture, conventions, design invariants, and bu
 
 ## 2. Technology Stack & Tooling
 
-- **Language & Concurrency:** Kotlin 2.1, Coroutines + `StateFlow`, `kotlinx.serialization`
+- **Language & Concurrency:** Kotlin 2.4, Coroutines + `StateFlow`, `kotlinx.serialization`
 - **UI Framework:** Jetpack Compose for TV (`androidx.tv:tv-material`, `androidx.tv:tv-foundation`), Coil 3 (`coil-compose` + `coil-network-okhttp`), ZXing core for RFC 8628 pairing QR codes, `androidx.tvprovider` for the home-screen Watch Next row
 - **Video Playback:** Unified **Media3 ExoPlayer** (`androidx.media3`) with **Jellyfin's `media3-ffmpeg-decoder`** (`EXTENSION_RENDERER_MODE_ON`) for MKV/WebM/TS/MP4 Direct Play, DTS/TrueHD/AC-3/E-AC-3/FLAC audio decoding, HDR10/HDR10+/Dolby Vision device capability probing (`AndroidTvCapabilities`), ASS/WebVTT/SRT subtitle rendering with synced `SubtitleStyle`, `SkipSegmentTracker` auto-skip, `UpNextTiming` credits takeover, and a custom cinema-dark TV HUD (`LunePlayerScreen`).
-- **Build System:** Multi-module Gradle 9.6.0 + Version Catalog (`gradle/libs.versions.toml`), AGP 9.5.3 (built-in Kotlin), `minSdk 26`, `compileSdk 35`, `targetSdk 35`, application ID `dev.luneserver.lune.tv`.
+- **Build System:** Multi-module Gradle 9.6.0 + Version Catalog (`gradle/libs.versions.toml`), AGP 9.5.3 (built-in Kotlin), `minSdk 26`, `compileSdk 37.1`, `targetSdk 35`, application ID `dev.luneserver.lune.tv`.
 
 ---
 
