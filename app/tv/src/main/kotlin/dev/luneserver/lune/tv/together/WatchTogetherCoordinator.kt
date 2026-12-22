@@ -6,6 +6,7 @@ import dev.luneserver.lune.core.network.models.MediaItemDetailDTO
 import dev.luneserver.lune.core.network.models.TogetherInvite
 import dev.luneserver.lune.core.network.models.TogetherRoomResponse
 import dev.luneserver.lune.core.network.models.TogetherRoomSummary
+import dev.luneserver.lune.core.ui.format.LuneFormat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -214,7 +215,9 @@ class WatchTogetherCoordinator(private val client: LuneClient) {
         val s = item.seasonNumber
         val e = item.episodeNumber
         if (!series.isNullOrEmpty() && s != null && e != null) {
-            return String.format(Locale.US, "%s S%02d:E%02d", series, s, e)
+            // Invite rows and alerts wrap, so keep "S1 E2" together.
+            val code = LuneFormat.episodeCode(s, e)?.replace(' ', '\u00A0')
+            return "$series $code"
         }
         val year = item.year
         return if (year != null && year > 0) "${item.title} ($year)" else item.title

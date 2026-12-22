@@ -44,9 +44,19 @@ class RedesignTests {
             rating = 9.1,
             ratingVotes = 500,
         )
-        assertEquals("S05E08 · 42m", LuneFormat.cardSubtitle(ep))
-        assertEquals("S05E08 · Let It Burn", LuneFormat.recentCardSubtitle(ep))
-        assertEquals("S05E08", LuneFormat.recentCardSubtitle(ep.copy(title = "S05E08")))
+        assertEquals("S5 E8 · 42m", LuneFormat.cardSubtitle(ep))
+        assertEquals("S5 E8 · Let It Burn", LuneFormat.recentCardSubtitle(ep))
+        listOf("S05E08", "s5 e8", "S05:E08", "S5E8").forEach { title ->
+            assertEquals("S5 E8", LuneFormat.recentCardSubtitle(ep.copy(title = title)))
+            assertEquals("S5 E8", LuneFormat.episodeSubtitle(ep.copy(title = title)))
+        }
+        assertEquals("E5", LuneFormat.episodeCode(null, 5, null))
+        assertEquals("EP 5", LuneFormat.episodeCode(null, null, 5))
+        val absolute = ep.copy(seasonNumber = null, episodeNumber = null, absoluteEpisodeNumber = 5)
+        listOf("E05", "EP 05", "ep5").forEach { title ->
+            assertEquals("EP 5", LuneFormat.episodeSubtitle(absolute.copy(title = title)))
+        }
+        assertEquals("S5 E8 · S5 E80", LuneFormat.episodeSubtitle(ep.copy(title = "S5 E80")))
 
         val multiSeason = SeriesSummaryDTO(libraryId = "lib", title = "Andor", year = 2022, seasonCount = 2, episodeCount = 24)
         assertEquals("2022 · 2 seasons", LuneFormat.cardSubtitle(multiSeason))
@@ -127,7 +137,7 @@ class RedesignTests {
         )
         val nextUp = HomeUpNextItem(item = hdEp, progress = null, lastPlayedAt = "", isNextUp = true)
         // 1080p is intentionally excluded (4K and HDR only)
-        assertEquals("Next up · S01E01 · 45m", WatchNextSync.contextLine(nextUp))
+        assertEquals("Next up · S1 E1 · 45m", WatchNextSync.contextLine(nextUp))
     }
 
     @Test

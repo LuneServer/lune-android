@@ -56,17 +56,30 @@ object LuneFormat {
     fun episodeCode(seasonNumber: Int?, episodeNumber: Int?): String? {
         val ep = episodeNumber ?: return null
         return if (seasonNumber != null) {
-            String.format(Locale.US, "S%02dE%02d", seasonNumber, ep)
+            "S$seasonNumber E$ep"
         } else {
-            String.format(Locale.US, "E%02d", ep)
+            "E$ep"
         }
     }
 
-    /** `S01E05`, `E05`, or `EP 05` (absolute numbering), matching `LuneShellFormat.episodeCode`. */
+    /** `S1 E5`, `E5`, or `EP 5` (absolute numbering), matching `LuneShellFormat.episodeCode`. */
     fun episodeCode(seasonNumber: Int?, episodeNumber: Int?, absolute: Int?): String? =
-        episodeCode(seasonNumber, episodeNumber) ?: absolute?.let { String.format(Locale.US, "EP %02d", it) }
+        episodeCode(seasonNumber, episodeNumber) ?: absolute?.let { "EP $it" }
 
-    /** Poster subtitle: episode code or year, then runtime (`2019 · 2h 3m`, `S05E08 · 42m`). */
+    private val leadingZeros = Regex("(?<![0-9])0+(?=[0-9])")
+
+    /**
+     * Whether an episode title only repeats [code] (the server names untitled episodes `S01E02`),
+     * ignoring case, spaces, punctuation and leading zeros. `E05` also repeats `EP 5`.
+     */
+    private fun titleRepeatsCode(title: String, code: String): Boolean {
+        fun key(text: String) = text.lowercase(Locale.US).replace(leadingZeros, "").filter { it.isLetterOrDigit() }
+        val titleKey = key(title)
+        val codeKey = key(code)
+        return titleKey == codeKey || (codeKey.startsWith("ep") && titleKey == "e" + codeKey.removePrefix("ep"))
+    }
+
+    /** Poster subtitle: episode code or year, then runtime (`2019 · 2h 3m`, `S5 E8 · 42m`). */
     fun cardSubtitle(item: MediaItemSummaryDTO): String? {
         val parts = mutableListOf<String>()
         val code = if (item.kind == "episode") episodeCode(item.seasonNumber, item.episodeNumber, item.absoluteEpisodeNumber) else null
@@ -93,12 +106,12 @@ object LuneFormat {
     fun cardTitle(item: MediaItemSummaryDTO): String =
         if (item.kind == "episode" && !item.seriesTitle.isNullOrEmpty()) item.seriesTitle!! else item.title
 
-    /** Recently Added episode subtitle: `S01E05 · Title` (or just the code if the title repeats it). */
+    /** Recently Added episode subtitle: `S1 E5 · Title` (or just the code if the title repeats it). */
     fun recentCardSubtitle(item: MediaItemSummaryDTO): String? {
         if (item.kind != "episode") return cardSubtitle(item)
         val code = episodeCode(item.seasonNumber, item.episodeNumber, item.absoluteEpisodeNumber) ?: return cardSubtitle(item)
         val title = item.title.trim()
-        return if (title.isEmpty() || title.uppercase() == code) code else "$code · $title"
+        return if (title.isEmpty() || titleRepeatsCode(title, code)) code else "$code · $title"
     }
 
     fun newEpisodesSubtitle(count: Int): String = if (count == 1) "1 new episode" else "$count new episodes"
@@ -106,7 +119,7 @@ object LuneFormat {
     fun episodeSubtitle(item: MediaItemSummaryDTO): String {
         val code = episodeCode(item.seasonNumber, item.episodeNumber, item.absoluteEpisodeNumber)
         return when {
-            code != null && item.title.isNotBlank() && !item.title.trim().equals(code, ignoreCase = true) -> "$code · ${item.title}"
+            code != null && item.title.isNotBlank() && !titleRepeatsCode(item.title, code) -> "$code · ${item.title}"
             code != null -> code
             else -> item.title
         }

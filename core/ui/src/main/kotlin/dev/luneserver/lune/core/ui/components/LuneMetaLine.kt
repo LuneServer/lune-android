@@ -12,7 +12,7 @@ import dev.luneserver.lune.core.ui.tokens.LuneFont
 import dev.luneserver.lune.core.ui.tokens.LuneThemeTokens
 
 /**
- * Dot-separated metadata line (`2026 · 1 season · 7 episodes`, `Continue watching · S01E07 · 23m`),
+ * Dot-separated metadata line (`2026 · 1 season · 7 episodes`, `Continue watching · S1 E7 · 23m`),
  * matching `lune-apple` `LuneMetaLine.swift` and `lune` web `MetaLine.tsx`.
  *
  * When [reason] is non-blank, it leads the line in semibold primary ink (replacing the old
