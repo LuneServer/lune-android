@@ -74,7 +74,7 @@ private const val SERIES_AMBIENT_OWNER = "series_detail"
 /**
  * Series page (`lune-brand` v3 Detail archetype, matching `lune-apple` `SeriesDetailView`):
  * Full-bleed hero backdrop with length-banded title, quiet chips, 3-line synopsis, 4 labelled
- * pills (`Play S01E01`, `Watch Together`, `My List`, `More`), and tabbed lower section
+ * pills (`Play S1 E1`, `Watch Together`, `My List`, `More`), and tabbed lower section
  * (`Episodes`, `Cast & crew`, `Details`).
  */
 @Composable

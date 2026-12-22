@@ -66,7 +66,7 @@ object LuneFont {
         fontFeatureSettings = "tnum",
     )
 
-    /** Card metadata (`S01E04 · 48m`, `2024 · 12 episodes`; tvOS 19pt Regular). */
+    /** Card metadata (`S1 E4 · 48m`, `2024 · 12 episodes`; tvOS 19pt Regular). */
     val cardSubtitle = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
